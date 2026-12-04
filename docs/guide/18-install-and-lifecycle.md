@@ -64,7 +64,10 @@ packages. The upstream Bun tracking includes `oven-sh/bun#15829` and
 `oven-sh/bun#29681`.
 
 The installer includes every harness runtime together, for `--harness`
-`claude`, `codex`, `copilot`, `cursor`, `kiro`, `kiro-v2`, and `opencode`:
+`claude`, `codex`, `copilot`, `cursor`, `kiro`, `kiro-v2`, and `opencode`.
+Athena Code uses a separate fork wrapper release (2.11.5, based on AWS Labs
+2.11.4); follow the [Athena Code release guide](harnesses/athenacode.md) to
+install it.
 
 ```bash
 tmp="$(mktemp -d)"
@@ -288,8 +291,9 @@ sh "$sandbox/install.sh" --yes --quiet
 rm -rf "$sandbox"
 ```
 
-These checks validate the CLI's Athena project projection and doctor report;
-they do not claim that Athena IDE hook discovery or UI enforcement was exercised.
+These checks validate the CLI's Athena project projection and doctor report.
+The doctor reports local project-file status; use Athena Code's own command,
+mode, and permission controls when working in the configured project.
 
 `AIDLC_INSTALL_ROOT` and `AIDLC_BIN_DIR` override the machine and command
 locations. Those paths must be absolute on Unix. On Windows, the selected bin
@@ -568,7 +572,8 @@ moves to a larger model. The framework never raises an agent above the session
 on its own. With no recorded policy, Deciding and Writing up inherit; only the
 measured reviewing tier baseline ships a step-down. The first-run wizard's
 default choice records the `balanced` preset, which sets all three groups to
-medium effort; on Kiro IDE, Cursor, and GitHub Copilot it records no preset.
+medium effort; on Kiro IDE, Cursor, GitHub Copilot, and Athena Code it records no
+preset because those project surfaces do not set a group effort.
 
 ```bash
 aidlc config models --show
@@ -585,8 +590,8 @@ any setup step still outstanding); `--json` and `--quiet` output are unchanged,
 except for what Kiro's agent model check adds.
 
 On Claude Code, Codex, opencode and Kiro CLI, while no policy is recorded, setup
-asks about models at each refresh until you answer (on Kiro IDE, Cursor and
-GitHub Copilot it never asks). Keeping the models as they are is an answer too:
+asks about models at each refresh until you answer (on Kiro IDE, Cursor, GitHub
+Copilot, and Athena Code it does not ask). Keeping the models as they are is an answer too:
 Enter at the models question, `unchanged` at first-run setup, or `--keep`
 records it in `<harness>/tools/data/harness.json` beside the providers answer,
 so setup stops asking; `--reset` clears it.
@@ -674,17 +679,17 @@ explicit group dials have no Kiro surface, and a per-agent model exception
 carries its effort through the project's `chat.modelDefaults`, which then
 replaces your personal effort map in that project. An effort set on Kiro CLI
 without a model is kept for other tools, and the command says so in one line.
-Kiro IDE, Cursor, and GitHub Copilot have no surface for a preset or a group
-effort, so setup records no preset there. On Kiro, `aidlc config models --agent`
-still sets one agent's own model and effort
+Kiro IDE, Cursor, GitHub Copilot, and Athena Code do not receive a preset or
+group-effort setting from the project configuration. On Kiro,
+`aidlc config models --agent` still sets one agent's own model and effort
 ([One agent on its own model and effort](harnesses/kiro.md#one-agent-on-its-own-model-and-effort)).
 On Cursor and Copilot a model or effort you set anyway is kept for teammates on
 tools that apply it, writes no inert keys, and the command says in one line that
-this tool uses the model you choose in its own model picker. On those three,
-every agent uses the session's model and effort (on Kiro, unless a model or
-effort is set for that agent): the setup check and `aidlc doctor` say so
-instead of asking for a policy, and doctor warns only about an agent model
-recorded for that harness by name.
+this tool uses the model you choose in its own model picker. On Cursor, Copilot,
+and Athena Code, agents use the session's model and effort; on Kiro, they do so
+unless a model or effort is set for that agent. The setup check and `aidlc doctor`
+report these harness policies instead of asking for unsupported settings, and
+doctor warns only about an agent model recorded for that harness by name.
 
 Model policy is agent-scoped. Stage files never carry model or effort keys;
 scopes continue to own stage criticality.
@@ -969,8 +974,8 @@ AI-DLC never edits the CLI's `config.json` itself, since trusting a folder lets
 its code run.
 
 The trust check also verifies the project siblings that copy installs often
-miss: `aidlc/` for every harness, `.agents/` for Codex, and the `.aidlc/`
-engine for opencode and Copilot.
+miss: `aidlc/` for every harness, `.agents/` for Codex, `.athena/` for Athena
+Code, and the `.aidlc/` engine for opencode and Copilot.
 
 Doctor also classifies the installed instruction file against the config
 ownership baseline. An intact managed block reports `block present, user

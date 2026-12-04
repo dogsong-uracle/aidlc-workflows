@@ -2,7 +2,7 @@
 
 AI-DLC is a structured, gated methodology for AI-driven software development.
 This repository runs it natively in Claude Code, Kiro CLI, Kiro IDE, Codex CLI,
-Cursor, opencode, and GitHub Copilot.
+Cursor, opencode, GitHub Copilot, and Athena Code.
 
 ## Quick Start
 
@@ -14,6 +14,12 @@ macOS, Linux, or WSL:
 curl -fsSL https://github.com/awslabs/aidlc-workflows/releases/latest/download/install.sh | sh
 ```
 
+For Athena Code (wrapper 2.11.5, based on AWS Labs 2.11.4), use its fork installer:
+
+```bash
+curl -fsSL https://github.com/dogsong-uracle/aidlc-workflows/releases/latest/download/install.sh | AIDLC_RELEASE_REPOSITORY=dogsong-uracle/aidlc-workflows sh
+```
+
 Windows PowerShell:
 
 ```powershell
@@ -21,7 +27,9 @@ irm https://github.com/awslabs/aidlc-workflows/releases/latest/download/install.
 ```
 
 The native installer sets up everything AI-DLC needs, every harness runtime
-included; you do not need to install Bun or Node.js. On Windows, it installs for
+included; you do not need to install Bun or Node.js. The Athena Code wrapper is
+a separate fork release (2.11.5, based on AWS Labs 2.11.4); see its
+[Athena Code guide](guide/harnesses/athenacode.md). On Windows, it installs for
 the current account and automatically
 registers the bin directory in User PATH; run it from a normal PowerShell window,
 since one opened with "Run as administrator" gets a warning and a prompt. A
@@ -39,9 +47,10 @@ aidlc config --harness claude
 aidlc doctor
 ```
 
-Replace `claude` with `kiro`, `kiro-v2`, `codex`, `cursor`, `opencode`, or
-`copilot`. A bare `aidlc config` starts the interactive setup.
-
+Replace `claude` with `kiro`, `kiro-v2`, `codex`, `cursor`, `opencode`,
+`copilot`, or `athenacode`.
+For Athena Code, first install its wrapper release as described in [its guide](guide/harnesses/athenacode.md), then run `aidlc config --harness athenacode`.
+A bare `aidlc config` starts the interactive setup.
 AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05, read the two Kiro names the other way: Kiro is `--harness kiro-ide` and Kiro CLI (V2) is `--harness kiro`, and they do not know `kiro-v2`. `--harness kiro-ide` names Kiro on those releases and on this one.
 
 ### 3. Start
@@ -66,6 +75,7 @@ provider setup, trust prompts, project refreshes, and the first workflow.
 | Cursor | [AI-DLC on Cursor](guide/harnesses/cursor.md) |
 | opencode | [AI-DLC on opencode](guide/harnesses/opencode.md) |
 | GitHub Copilot | [AI-DLC on GitHub Copilot](guide/harnesses/copilot.md) |
+| Athena Code | [AI-DLC on Athena Code](guide/harnesses/athenacode.md) |
 
 ## Choose Your Guide
 

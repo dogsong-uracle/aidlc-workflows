@@ -10,15 +10,16 @@ AI-DLC is designed to adapt to your team's needs. This chapter covers settings o
 > `.kiro/settings/cli.json` + its agent config; Kiro IDE uses agent Markdown
 > `tools:` and `permissions.rules`. Codex uses `.codex/config.toml`
 > + Starlark rules, Cursor in `.cursor/hooks.json` + `.cursor/cli.json`
-> (permissions only), opencode in the project-root `opencode.json`, and Copilot
+> (permissions only), opencode in the project-root `opencode.json`, Copilot
 > in `.github/hooks/aidlc.json` (hook wiring) + `~/.copilot/config.json`
-> (folder trust) — see
+> (folder trust), and Athena Code in `.athena/` and `.athenamodes` — see
 > [Running on Kiro](harnesses/kiro.md),
 > [Running on Kiro CLI (V2)](harnesses/kiro.md#kiro-cli-v2),
 > [Running on Codex CLI](harnesses/codex-cli.md),
 > [AI-DLC on Cursor](harnesses/cursor.md),
-> [AI-DLC on opencode](harnesses/opencode.md), and
-> [AI-DLC on GitHub Copilot](harnesses/copilot.md) for each harness's surfaces.
+> [AI-DLC on opencode](harnesses/opencode.md),
+> [AI-DLC on GitHub Copilot](harnesses/copilot.md), and
+> [AI-DLC on Athena Code](harnesses/athenacode.md) for each harness's surfaces.
 
 ---
 
@@ -40,13 +41,13 @@ This file is listed in `.gitignore` so your personal changes are never committed
 
 ## Agent Models and Effort (Tiers)
 
-Shipped agents are authored with a `tier:` (`judgment` | `balanced` | `templated`) that the build projects into each harness's native model/effort keys. With no recorded model policy, judgment and templated agents inherit the session model and effort. Balanced reviewers use Sonnet at medium effort on Claude Code, while Codex and opencode inherit the session model and apply their medium reasoning setting. On Kiro, Cursor, and Copilot all tiers inherit the session model and effort. See [Agent System](../reference/05-agent-system.md) for the full projection table.
+Shipped agents are authored with a `tier:` (`judgment` | `balanced` | `templated`) that the build projects into each harness's native model/effort keys. With no recorded model policy, judgment and templated agents inherit the session model and effort. Balanced reviewers use Sonnet at medium effort on Claude Code, while Codex and opencode inherit the session model and apply their medium reasoning setting. On Kiro, Cursor, Copilot, and Athena Code all tiers inherit the session model and effort. See [Agent System](../reference/05-agent-system.md) for the full projection table.
 
 The first-run wizard defaults to the `balanced` **preset**, which is distinct
 from the reviewer **tier**: it records medium effort for all three groups. On
-Kiro IDE, Cursor, and Copilot it records no preset, because agents there keep
-your session's model and effort (on Kiro, unless a model or effort is set for
-that agent).
+Kiro IDE, Cursor, Copilot, and Athena Code it records no preset, because agents
+there keep your session's model and effort (on Kiro, unless a model or effort is
+set for that agent).
 Select a preset with `aidlc config models --preset balanced --project --yes`:
 
 | Preset | Deciding | Reviewing | Writing up |
@@ -56,9 +57,9 @@ Select a preset with `aidlc config models --preset balanced --project --yes`:
 | `minimal` | `medium` | `medium` | `low` |
 
 Presets set effort only, never model IDs. Per-agent exceptions override group
-dials, which override shipped tier defaults. Kiro IDE, Cursor, and Copilot
-cannot express these group effort dials; a policy you record there anyway is
-kept and reported as unexpressed rather than written as inert keys. Kiro CLI runs each session
+dials, which override shipped tier defaults. Kiro IDE, Cursor, Copilot, and
+Athena Code cannot express these group effort dials; a policy you record there
+anyway is kept and reported as unexpressed rather than written as inert keys. Kiro CLI runs each session
 on one model, so there a preset sets ONE effort for the whole interactive session
 (`minimal` low, `balanced` medium, `thorough` extra-high), saved with the
 session model in your personal Kiro settings; see
@@ -67,7 +68,7 @@ Explicit group dials still have no Kiro CLI surface. See
 [Model Policy](18-install-and-lifecycle.md#model-policy) for profiles, overrides,
 and the upgrade path.
 
-To change ONE agent's effort, run `aidlc config models --agent <name> --effort <low|medium|high|xhigh|max> --project --yes`. To pin its model, use `--model <id>` (a model ID enabled on your install) in place of `--effort`, or pass both. `--effort default` (or `--model default`) removes that one setting of the agent's, so the preset or group applies to it again; the command prints it as the undo of a change. `--local` instead of `--project` keeps the change to yourself. Config records the change in the settings file and rewrites that agent's file from it. Do not edit the `aidlc-*-agent` files by hand where config writes them: `aidlc config models --check` reports a hand edit as drift, and the next `aidlc config` puts the recorded value back. Claude Code, Codex, and opencode take both a model and an effort for one agent (Codex runs `max` as `xhigh`, and opencode runs `xhigh` as `high`). Kiro CLI (V2) takes a model, and an effort only together with a model. Kiro IDE (and Kiro CLI on its v3 engine) takes both a model and an effort for one agent, written into that agent's `.kiro/agents/aidlc-<name>-agent.md` ([One agent on its own model and effort](harnesses/kiro.md#one-agent-on-its-own-model-and-effort)); a preset or group effort changes nothing there. On Cursor and Copilot every agent keeps the session's model and effort, and the command says what it could not apply there. To cap EVERY agent when building your own distribution from source, set a `tier_cap:` in `core/memory/org.md`/`project.md` frontmatter or run the packager with `AIDLC_TIER_CAP=<tier>`. Both are pack-time knobs on `bun scripts/package.ts`, not runtime settings.
+To change ONE agent's effort, run `aidlc config models --agent <name> --effort <low|medium|high|xhigh|max> --project --yes`. To pin its model, use `--model <id>` (a model ID enabled on your install) in place of `--effort`, or pass both. `--effort default` (or `--model default`) removes that one setting of the agent's, so the preset or group applies to it again; the command prints it as the undo of a change. `--local` instead of `--project` keeps the change to yourself. Config records the change in the settings file and rewrites that agent's file from it. Do not edit the `aidlc-*-agent` files by hand where config writes them: `aidlc config models --check` reports a hand edit as drift, and the next `aidlc config` puts the recorded value back. Claude Code, Codex, and opencode take both a model and an effort for one agent (Codex runs `max` as `xhigh`, and opencode runs `xhigh` as `high`). Kiro CLI (V2) takes a model, and an effort only together with a model. Kiro IDE (and Kiro CLI on its v3 engine) takes both a model and an effort for one agent, written into that agent's `.kiro/agents/aidlc-<name>-agent.md` ([One agent on its own model and effort](harnesses/kiro.md#one-agent-on-its-own-model-and-effort)); a preset or group effort changes nothing there. On Cursor, Copilot, and Athena Code every agent keeps the session's model and effort, and the command says what it could not apply there. To cap EVERY agent when building your own distribution from source, set a `tier_cap:` in `core/memory/org.md`/`project.md` frontmatter or run the packager with `AIDLC_TIER_CAP=<tier>`. Both are pack-time knobs on `bun scripts/package.ts`, not runtime settings.
 
 ---
 

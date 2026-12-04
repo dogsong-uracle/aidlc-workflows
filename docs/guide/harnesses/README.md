@@ -19,8 +19,9 @@ Onboarding is installed in each harness's native instruction surface:
 | Cursor | `.cursor/rules/aidlc-onboarding.mdc` |
 | opencode | `.aidlc/onboarding.md` |
 | GitHub Copilot | Root `AGENTS.md` (full onboarding, including method imports) |
+| Athena Code | Root `AGENTS.md` (marked project instructions) |
 
-Kiro, Kiro IDE, Codex, Cursor, and opencode share a harness-neutral root
+Kiro, Kiro IDE, Codex, Cursor, opencode, and Athena Code share a harness-neutral root
 `AGENTS.md` block with other installed harnesses. Their native setup stays in
 the files above. Copilot's full root block remains exclusive; distinct harnesses
 also need distinct engine directories to coexist.
@@ -44,6 +45,12 @@ aidlc config
 The installer always includes every harness runtime. `aidlc config --harness <name>` selects the project surface. Host prerequisites still apply: Codex requires
 the target project to be a Git repository for project hook discovery.
 
+For Athena Code (wrapper 2.11.5, based on AWS Labs 2.11.4), use its fork installer:
+
+```bash
+curl -fsSL https://github.com/dogsong-uracle/aidlc-workflows/releases/latest/download/install.sh | AIDLC_RELEASE_REPOSITORY=dogsong-uracle/aidlc-workflows sh
+```
+
 On Windows, download `install.ps1`, allow scripts in that PowerShell window
 with `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`, and run
 `& $installer`. See [Windows installation](../18-install-and-lifecycle.md#windows-powershell)
@@ -60,6 +67,7 @@ Pick your harness:
 | **Cursor** | `/aidlc` | [AI-DLC on Cursor](cursor.md) — one tree for the Cursor IDE and CLI, native subagents and skills, the hooks.json adapter, what's different on Cursor. |
 | **opencode** (1.18.29 or newer, or OpenCode 2) | `/aidlc` | [AI-DLC on opencode](opencode.md) — the split `.aidlc/` + `.opencode/` layout, the adapter plugin, what's different on opencode. |
 | **GitHub Copilot** (CLI ≥ 1.0.74 / VS Code ≥ 1.130) | `/aidlc` | [AI-DLC on GitHub Copilot](copilot.md) — one install for both surfaces, the `.github/` merge, folder trust, what's different on Copilot. |
+| **Athena Code** (AI-DLC wrapper 2.11.5; AWS Labs base 2.11.4) | `/aidlc` | [AI-DLC on Athena Code](athenacode.md) — wrapper install, project layout, modes, and hooks. |
 
 AI-DLC on Kiro (IDE or CLI) works best with **Claude Opus 4.8**, which requires a **paid Kiro plan**.
 

@@ -1,8 +1,9 @@
 # Porting AI-DLC to a New Harness
 
-AI-DLC ships from **one core, many harnesses** — today Claude Code, Kiro CLI, Kiro IDE,
-Codex CLI, Cursor, opencode, and GitHub Copilot, and the set is open. The hand-authored source is a
-harness-neutral `core/` plus a thin `harness/<name>/` surface per CLI; the
+AI-DLC ships from **one core, many harnesses** — today Claude Code, Kiro CLI,
+Kiro IDE, Codex CLI, Cursor, opencode, GitHub Copilot, and Athena Code, and the
+set is open. The hand-authored source is a harness-neutral `core/` plus a thin
+`harness/<name>/` surface per CLI; the
 packager (`scripts/package.ts`) materializes each ignored local Bun copy tree
 under `dist/<harness>/` and its native counterpart under
 `dist-release/<harness>/`. Adding another harness is **one directory and one
@@ -35,6 +36,7 @@ contract.
 core/                      # harness-neutral source — a port adds its harness name where core lists each harness (see the top of this page)
 harness/
   claude/  manifest.ts · skills/aidlc/ · onboarding.fills.ts · settings.json
+  athenacode/ manifest.ts · skills/aidlc/ · commands/ · athenamodes · hooks/adapter
   kiro/    manifest.ts · skills/aidlc/ · agents/*.json · hooks/aidlc-kiro-adapter.ts · settings/cli.json · onboarding.fills.ts
   codex/   manifest.ts · emit.ts · skills/aidlc/ · hooks/aidlc-codex-adapter.ts
   opencode/ manifest.ts · emit.ts · skills/aidlc/ · command/ · plugin/

@@ -18,17 +18,18 @@ how that works and where everything lives.
 
 When you run `aidlc config`, it projects the selected engine into your
 harness's own directory (`.claude/` on Claude Code, `.kiro/` on Kiro, `.codex/`
-on Codex, `.cursor/` on Cursor, `.aidlc/` on opencode and GitHub Copilot), plus
-the folders that harness itself reads (`.agents/skills/` on Codex, `.opencode/`
-on opencode, `.github/` on GitHub Copilot). Those are the *only* parts of the
+on Codex, `.cursor/` on Cursor, `.aidlc/` on opencode and GitHub Copilot,
+`.athena/` on Athena Code), plus the folders that harness itself reads
+(`.agents/skills/` on Codex, `.opencode/` on opencode, `.github/` on GitHub
+Copilot, and `.athenamodes` on Athena Code). Those are the *only* parts of the
 layout that differ by harness. From then on, everything AI-DLC produces lives under one
 neutral `aidlc/` directory at your project root — organized by *what you're
 working on*, not by which harness you happen to run. You browse `aidlc/`; you
 never need to open the engine directory.
 
 Here is a complete workspace with two teams and a few intents in flight (the
-engine directory is shown as `.claude/` — read it as `.kiro/` or `.codex/` on
-those harnesses). Read it top to bottom — it is the mental model the rest of
+engine directory is shown as `.claude/` — read it as `.kiro/`, `.codex/`, or
+`.athena/` on those harnesses). Read it top to bottom — it is the mental model the rest of
 this chapter builds on:
 
 ```

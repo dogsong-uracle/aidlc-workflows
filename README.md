@@ -3,12 +3,14 @@
 AI-DLC (AI-Driven Development Life Cycle) turns AI coding assistants into
 structured, verifiable software-delivery workflows. One harness-neutral core
 runs natively in Claude Code, Kiro CLI, Kiro IDE, Codex CLI, Cursor, opencode,
-and GitHub Copilot.
+GitHub Copilot, and Athena Code.
 
 ![version](https://img.shields.io/badge/version-2.11.4-blue)
 ![license](https://img.shields.io/badge/license-MIT--0-green)
 
-The Quick Start below installs the latest stable AI-DLC release.
+The Quick Start below installs the latest stable AI-DLC release. The Athena
+Code wrapper is a separate fork release (2.11.5, based on AWS Labs 2.11.4);
+install it using the [Athena Code release guide](docs/guide/harnesses/athenacode.md).
 
 ## Quick Start
 
@@ -56,8 +58,9 @@ aidlc config --harness claude
 aidlc doctor
 ```
 
-Replace `claude` with `kiro`, `kiro-v2`, `codex`, `cursor`, `opencode`, or
-`copilot`. Running `aidlc config` without `--harness` starts the interactive
+Replace `claude` with `kiro`, `kiro-v2`, `codex`, `cursor`, `opencode`,
+`copilot`, or `athenacode`. For Athena Code, install its separate wrapper release first, then run `aidlc config --harness athenacode` as described in its guide.
+Running `aidlc config` without `--harness` starts the interactive
 setup when a terminal is available. If you use Kiro IDE's own terminal in a
 project folder you have not trusted yet, Kiro first asks whether you trust it.
 Choose **Trust Folder & Continue** only for your own project or one you have
@@ -74,7 +77,9 @@ Open your harness in the configured project and describe the work:
 ```
 
 Codex CLI uses `$aidlc` instead of `/aidlc`. In Kiro IDE, first choose **aidlc**
-in the chat panel's agent picker. AI-DLC selects a workflow from the request,
+in the chat panel's agent picker.
+For Athena Code setup and its project-local `/aidlc` command, see the Athena Code guide.
+AI-DLC selects a workflow from the request,
 asks for missing decisions, and stops at approval gates before moving forward.
 
 For provider setup, trust prompts, and harness-specific prerequisites, use the
@@ -92,6 +97,7 @@ guide in the table below. The complete walkthrough is in
 | Cursor | `aidlc config --harness cursor` | Open Cursor or run `agent` | `/aidlc` | [Cursor](docs/guide/harnesses/cursor.md) |
 | opencode >= 1.18.29 / OpenCode 2 | `aidlc config --harness opencode` | `opencode` | `/aidlc` | [opencode](docs/guide/harnesses/opencode.md) |
 | GitHub Copilot CLI >= 1.0.74 / VS Code >= 1.130 | `aidlc config --harness copilot` | Copilot CLI or VS Code | `/aidlc` | [GitHub Copilot](docs/guide/harnesses/copilot.md) |
+| Athena Code (AI-DLC wrapper 2.11.5; AWS Labs base 2.11.4) | `aidlc config --harness athenacode` | Open the project in Athena Code | `/aidlc` | [Athena Code](docs/guide/harnesses/athenacode.md) |
 
 AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05, read the two Kiro names the other way: Kiro is `--harness kiro-ide` and Kiro CLI (V2) is `--harness kiro`, and they do not know `kiro-v2`. `--harness kiro-ide` names Kiro on those releases and on this one.
 

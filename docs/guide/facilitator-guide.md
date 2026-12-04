@@ -323,6 +323,7 @@ following its instructions, and a failure is easier to miss.
 | Kiro CLI | Numbered prose | Yes | Keeps the workflow going in interactive sessions, not in `--no-interactive` runs | The `aidlc` agent is active | No status line; no session-end or pre-compaction hooks |
 | Kiro IDE | Numbered prose | Partly: Plan Approval, review-freeze, the state-transition check, and the terminal command check. The reviewer read-scope check is not a hook: while the check is on for the work, Kiro holds each Unit's reviewer to its Unit through a reviewer copy AI-DLC writes | Cannot hold the turn; the agent's own instructions keep the workflow going | The folder is trusted, the window was reloaded, and the `aidlc` agent is chosen (the doctor warns until hooks have run) | No status line |
 | opencode | Numbered prose | Yes | Cannot hold the turn; the reminder is sent as a new prompt | The AI-DLC plugin is installed (the doctor checks it) | No session-end event. No status line |
+| Athena Code | Numbered prose | No PreToolUse/PostToolUse guard mapping | SessionStart/Stop adapters configured | Project command, modes, and SessionStart/Stop adapters are configured in the project | AI-DLC configures project integration; Athena Code provides permission controls |
 
 Where there is no status line, use `/aidlc --status` (`$aidlc --status` on
 Codex CLI) and the progress line at each gate. Each harness chapter under
