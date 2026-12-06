@@ -91,7 +91,9 @@ export type RootIntegration = {
    * same at any depth for a team's JSON file (opencode.json): AI-DLC's values
    * and array strings are added when absent and followed or removed only
    * while unchanged; its part ships in root-blocks, and a copy leaves the file
-   * out.
+   * out. json-registry does the same for handler registrations identified by
+   * their event, matcher and command; only handlers recorded as AI-DLC-owned
+   * are updated or removed.
    */
   policy: "managed-block" | "json-map" | "json-array" | "whole-file" | "jsonc-settings" | "json-entries" | "json-registry";
   /** Registration identity contract for a JSON object containing grouped handler arrays. */

@@ -184,7 +184,7 @@ const HARNESS_CAPABILITIES = {
       dist: "AGENTS.md",
       harnessDist: ".athena/onboarding.md",
     },
-    rootFiles: [".athenamodes", "AGENTS.md"],
+    rootFiles: [".athenamodes", "AGENTS.md", ".athena/hooks.json"],
     skillsRoot: ".athena/skills",
     plugin: {
       kind: "store",

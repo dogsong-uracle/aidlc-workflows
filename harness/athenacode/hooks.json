@@ -1,0 +1,52 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{INVOKE}} engine adapter athenacode session-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(read_file|write_to_file|execute_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{INVOKE}} engine adapter athenacode guard-tool-call",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^write_to_file$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{INVOKE}} engine adapter athenacode write-audit-log",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{INVOKE}} engine adapter athenacode continue-workflow",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

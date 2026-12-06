@@ -1,8 +1,5 @@
 #!/usr/bin/env bun
-// Athena Code adapter for the static 1.0.15 hook payload contract.
-// Only SessionStart and Stop have field-for-field core equivalents here.
-// PreToolUse tool names are not mapped until an Athena-to-core name contract is
-// verified; UserPromptSubmit is inert in Athena and never records a human turn.
+// Athena Code adapter normalizes the measured 1.0.15 hook payload into core hook contracts.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -15,9 +12,15 @@ const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const CORE_TARGETS = Object.freeze({
   SessionStart: "session-start",
   Stop: "continue-workflow",
+  PreToolUse: "guard-tool-call",
 } as const);
+const ATHENA_TO_CORE_TOOLS: Readonly<Record<string, string>> = Object.freeze({
+  read_file: "Read",
+  write_to_file: "Write",
+  execute_command: "Bash",
+});
 
-type CoreTarget = (typeof CORE_TARGETS)[keyof typeof CORE_TARGETS];
+type CoreTarget = (typeof CORE_TARGETS)[keyof typeof CORE_TARGETS] | "write-audit-log" | "run-sensors";
 
 type AthenaPayload = {
   task_id: string;
@@ -26,12 +29,21 @@ type AthenaPayload = {
   source?: string;
   stop_hook_active?: boolean;
   last_assistant_message?: string;
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  tool_response?: unknown;
 };
 
 export type AthenaNormalization =
   | { kind: "ignore" }
   | { kind: "reject"; reason: string }
   | { kind: "dispatch"; target: CoreTarget; input: Record<string, unknown> };
+
+export type AthenaGuardResult = { status: number; stdout: string; stderr: string };
+
+export function normalizeAthenaGuardResult(status: number | null, stdout: string, stderr: string): AthenaGuardResult {
+  return { status: status ?? 1, stdout, stderr };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -40,6 +52,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function withinProject(projectDir: string, candidate: string): boolean {
   const path = relative(projectDir, candidate);
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+}
+
+function normalizedToolInput(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
+  if (toolName === "Read") {
+    const filePath = input.file_path ?? input.path;
+    return typeof filePath === "string" ? { ...input, file_path: filePath } : input;
+  }
+  if (toolName === "Write") {
+    const filePath = input.file_path ?? input.path;
+    return typeof filePath === "string" ? { ...input, file_path: filePath } : input;
+  }
+  return input;
 }
 
 export function normalizeAthenaHookInput(raw: string, projectDir: string): AthenaNormalization {
@@ -62,13 +86,23 @@ export function normalizeAthenaHookInput(raw: string, projectDir: string): Athen
   }
   const root = resolve(projectDir);
   const cwd = resolve(payload.cwd);
-  if (!withinProject(root, cwd)) return { kind: "reject", reason: "cwd is outside the project" };
+  const containmentRoot = isAbsolute(projectDir) ? resolve(projectDir) : resolve(process.cwd(), projectDir);
+  if (!withinProject(containmentRoot, cwd)) {
+    return { kind: "reject", reason: "cwd is outside the project" };
+  }
+  let realRoot: string;
+  let realCwd: string;
+  try {
+    realRoot = realpathSync(root);
+    realCwd = realpathSync(cwd);
+  } catch {
+    return { kind: "reject", reason: "cwd or project directory is not available" };
+  }
+  if (!withinProject(realRoot, realCwd)) return { kind: "reject", reason: "cwd resolves outside the project" };
   if (typeof payload.hook_event_name !== "string") {
     return { kind: "reject", reason: "hook_event_name is missing" };
   }
   if (payload.hook_event_name === "UserPromptSubmit") return { kind: "ignore" };
-  const target = CORE_TARGETS[payload.hook_event_name as keyof typeof CORE_TARGETS];
-  if (!target) return { kind: "ignore" };
 
   if (payload.hook_event_name === "SessionStart") {
     if (payload.source !== "startup" && payload.source !== "resume") {
@@ -76,29 +110,55 @@ export function normalizeAthenaHookInput(raw: string, projectDir: string): Athen
     }
     return {
       kind: "dispatch",
-      target,
+      target: "session-start",
       input: { hook_event_name: "SessionStart", cwd, source: payload.source },
     };
   }
 
-  if (typeof payload.stop_hook_active !== "boolean") {
-    return { kind: "reject", reason: "Stop stop_hook_active must be boolean" };
+  if (payload.hook_event_name === "Stop") {
+    if (typeof payload.stop_hook_active !== "boolean") {
+      return { kind: "reject", reason: "Stop stop_hook_active must be boolean" };
+    }
+    if (payload.last_assistant_message !== undefined && typeof payload.last_assistant_message !== "string") {
+      return { kind: "reject", reason: "Stop last_assistant_message must be text" };
+    }
+    return {
+      kind: "dispatch",
+      target: "continue-workflow",
+      input: {
+        hook_event_name: "Stop",
+        cwd,
+        stop_hook_active: payload.stop_hook_active,
+        ...(typeof payload.last_assistant_message === "string"
+          ? { last_assistant_message: payload.last_assistant_message }
+          : {}),
+      },
+    };
   }
-  if (payload.last_assistant_message !== undefined && typeof payload.last_assistant_message !== "string") {
-    return { kind: "reject", reason: "Stop last_assistant_message must be text" };
+
+  if (payload.hook_event_name !== "PreToolUse" && payload.hook_event_name !== "PostToolUse") {
+    return { kind: "ignore" };
   }
-  return {
-    kind: "dispatch",
-    target,
-    input: {
-      hook_event_name: "Stop",
-      cwd,
-      stop_hook_active: payload.stop_hook_active,
-      ...(typeof payload.last_assistant_message === "string"
-        ? { last_assistant_message: payload.last_assistant_message }
-        : {}),
-    },
+  const athenaTool = payload.tool_name;
+  if (typeof athenaTool !== "string") return { kind: "reject", reason: "tool_name is missing" };
+  const coreTool = ATHENA_TO_CORE_TOOLS[athenaTool];
+  if (!coreTool) return { kind: "ignore" };
+  if (!isRecord(payload.tool_input)) return { kind: "reject", reason: "tool_input is missing or invalid" };
+  const hookEvent = payload.hook_event_name;
+  const coreInput = {
+    hook_event_name: hookEvent,
+    cwd,
+    tool_name: coreTool,
+    tool_input: normalizedToolInput(coreTool, payload.tool_input),
+    ...(hookEvent === "PostToolUse" && payload.tool_response !== undefined
+      ? { tool_response: payload.tool_response }
+      : {}),
   };
+  if (hookEvent === "PreToolUse") {
+    return { kind: "dispatch", target: "guard-tool-call", input: coreInput };
+  }
+  if (coreTool !== "Write") return { kind: "ignore" };
+  return { kind: "dispatch", target: "write-audit-log", input: coreInput };
 }
 
 function realProjectDir(): string | null {
@@ -167,7 +227,42 @@ export async function run(target: string, input: string, _extraArgs: string[] = 
     process.stderr.write("AIDLC Athena adapter target does not match hook event\n");
     return 1;
   }
+  if (normalized.target === "guard-tool-call") return runGuardGroup(normalized.input, projectDir);
+  if (normalized.target === "write-audit-log") {
+    const audit = runCore("write-audit-log", normalized.input, projectDir);
+    if (audit !== 0) return audit;
+    return runCore("run-sensors", normalized.input, projectDir);
+  }
   return runCore(normalized.target, normalized.input, projectDir);
+}
+
+function runGuardGroup(input: Record<string, unknown>, projectDir: string): number {
+  const executable = process.env.AIDLC_COMPILED_EXECUTABLE;
+  const command = executable
+    ? [executable, "engine", "hook", "guard-tool-call"]
+    : [process.execPath, join(HOOKS_DIR, "..", "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"];
+  const result = spawnSync(command[0], command.slice(1), {
+    cwd: projectDir,
+    env: {
+      ...process.env,
+      AIDLC_PROJECT_DIR: projectDir,
+      AIDLC_HARNESS_DIR: ".athena",
+      AIDLC_HARNESS_NAME: "athenacode",
+    },
+    input: `${JSON.stringify(input)}\n`,
+    encoding: "utf8",
+    timeout: 30_000,
+    maxBuffer: MAX_INPUT_BYTES,
+    shell: false,
+  });
+  if (result.error || result.signal) {
+    process.stderr.write("AIDLC Athena adapter could not complete guard-tool-call\n");
+    return 1;
+  }
+  const normalized = normalizeAthenaGuardResult(result.status, result.stdout, result.stderr);
+  if (normalized.stderr) process.stderr.write(normalized.stderr);
+  if (normalized.stdout) process.stdout.write(normalized.stdout);
+  return normalized.status;
 }
 
 if (import.meta.main) {

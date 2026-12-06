@@ -19,6 +19,11 @@ const manifest: HarnessManifest = {
       shared: "identical",
     },
     { path: ".athenamodes", policy: "whole-file" },
+    {
+      path: ".athena/hooks.json",
+      policy: "json-registry",
+      registry: { key: "hooks", matcherKey: "matcher", handlersKey: "hooks", identityKey: "command" },
+    },
   ],
   coreDirs: [
     { src: "tools", dst: "tools" },
@@ -43,8 +48,7 @@ const manifest: HarnessManifest = {
     { src: "commands/aidlc.md", dst: "commands/aidlc.md" },
     { src: "athenamodes", dst: ".athenamodes", projectRoot: true },
     { src: "hooks/aidlc-athenacode-adapter.ts", dst: "hooks/aidlc-athenacode-adapter.ts" },
-    // Static source only: the IDE loader's project discovery remains unverified.
-    { src: "hooks/hooks.json", dst: "hooks/hooks.json" },
+    { src: "hooks.json", dst: ".athena/hooks.json", projectRoot: true },
   ],
   onboarding: {
     dst: "AGENTS.md",

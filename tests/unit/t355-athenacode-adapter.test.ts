@@ -8,17 +8,19 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAction } from "../../core/tools/aidlc.ts";
-import { normalizeAthenaHookInput } from "../../harness/athenacode/hooks/aidlc-athenacode-adapter.ts";
+import {
+  normalizeAthenaGuardResult,
+  normalizeAthenaHookInput,
+} from "../../harness/athenacode/hooks/aidlc-athenacode-adapter.ts";
 import { harnessByName } from "../harness/harness-matrix.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const INIT = join(ROOT, "core", "tools", "aidlc-init.ts");
 const ATHENA_DIST = join(ROOT, "dist", "athenacode");
-const PROJECT = "/workspace/athena-project";
 const temporary: string[] = [];
 
 afterAll(() => {
@@ -30,6 +32,11 @@ function temp(prefix: string): string {
   temporary.push(path);
   return path;
 }
+
+
+
+const PROJECT = temp("aidlc-t355-athena-root-");
+
 
 function projectionSnapshot(root: string): string[] {
   const rows: string[] = [];
@@ -59,10 +66,15 @@ describe("Athena Code authored harness contract", () => {
     expect(manifest.tierFlavor).toBe("athenacode");
     expect(manifest.orchestratorSkillPath).toBe(".athena/skills/aidlc/SKILL.md");
     expect(manifest.rootIntegrations.map(({ path }) => path)).toContain(".athenamodes");
-    expect(manifest.rootIntegrations.map(({ path }) => path)).not.toContain(".athena/hooks.json");
+    expect(manifest.rootIntegrations.filter(({ path }) => path === ".athena/hooks.json")).toHaveLength(1);
+    expect(manifest.rootIntegrations.find(({ path }) => path === ".athena/hooks.json")).toMatchObject({
+      policy: "json-registry",
+      registry: { key: "hooks", matcherKey: "matcher", handlersKey: "hooks", identityKey: "command" },
+    });
     expect(manifest.harnessFiles).toContainEqual({
-      src: "hooks/hooks.json",
-      dst: "hooks/hooks.json",
+      src: "hooks.json",
+      dst: ".athena/hooks.json",
+      projectRoot: true,
     });
     expect(manifest.harnessFiles.some(({ dst }) => dst === "settings/custom_modes.yaml")).toBe(false);
   });
@@ -90,9 +102,24 @@ describe("Athena Code authored harness contract", () => {
     expect([...slugs].sort()).toEqual(["aidlc", ...coreAgentSlugs].sort());
   });
 
-  test("the unverified hook registry stays out of root integrations", () => {
+  test("the root hook registry is additive and registers only confirmed tool events", () => {
     const manifest = harnessByName("athenacode").manifest;
-    expect(manifest.rootIntegrations.map(({ path }) => path)).not.toContain(".athena/hooks/hooks.json");
+    const rootIntegration = manifest.rootIntegrations.filter(({ path }) => path === ".athena/hooks.json");
+    const registry = JSON.parse(readFileSync(join(ROOT, "harness", "athenacode", "hooks.json"), "utf8")) as {
+      hooks: Record<string, Array<{ matcher: string; hooks: Array<{ command: string }> }>>;
+    };
+
+    expect(rootIntegration).toHaveLength(1);
+    expect(rootIntegration[0]).toMatchObject({
+      policy: "json-registry",
+      registry: { key: "hooks", matcherKey: "matcher", handlersKey: "hooks", identityKey: "command" },
+    });
+    expect(manifest.harnessFiles).toContainEqual({ src: "hooks.json", dst: ".athena/hooks.json", projectRoot: true });
+    expect(Object.keys(registry.hooks).sort()).toEqual(["PostToolUse", "PreToolUse", "SessionStart", "Stop"]);
+    expect(registry.hooks.PreToolUse[0]?.matcher).toBe("^(read_file|write_to_file|execute_command)$");
+    expect(registry.hooks.PreToolUse[0]?.hooks[0]?.command).toContain("guard-tool-call");
+    expect(registry.hooks.PostToolUse[0]?.matcher).toBe("^write_to_file$");
+    expect(registry.hooks.PostToolUse[0]?.hooks[0]?.command).toContain("write-audit-log");
   });
 
   test("Athena mode file and slash command source are packaged as authored surfaces", () => {
@@ -153,6 +180,7 @@ describe("Athena Code authored harness contract", () => {
     const manifest = readFileSync(manifestPath, "utf8");
     expect(manifest).toContain('name: "athenacode"');
     expect(manifest).toContain('harnessDir: ".athena"');
+    expect(existsSync(join(ROOT, "harness", "athenacode", "hooks.json"))).toBe(true);
   });
 });
 
@@ -234,6 +262,21 @@ describe("Athena hook payload normalization", () => {
     }
   });
 
+  test("rejects a cwd symlink that resolves outside the project root", () => {
+    const outside = temp("aidlc-t355-athena-outside-");
+    const link = join(PROJECT, "linked-outside");
+    symlinkSync(outside, link, "dir");
+
+    const result = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-symlink",
+      cwd: link,
+      hook_event_name: "SessionStart",
+      source: "startup",
+    }), PROJECT);
+
+    expect(result).toEqual({ kind: "reject", reason: "cwd resolves outside the project" });
+  });
+
   test("rejects unsupported SessionStart sources and malformed Stop control fields", () => {
     const base = { task_id: "task-007", cwd: PROJECT };
     expect(normalizeAthenaHookInput(JSON.stringify({ ...base, hook_event_name: "SessionStart" }), PROJECT).kind).toBe("reject");
@@ -248,14 +291,96 @@ describe("Athena hook payload normalization", () => {
     }), PROJECT).kind).toBe("reject");
   });
 
-  test("rejects oversized payloads and leaves unconfirmed events unconnected", () => {
-    expect(normalizeAthenaHookInput(" ".repeat(128 * 1024 + 1), PROJECT).kind).toBe("reject");
-    expect(normalizeAthenaHookInput(JSON.stringify({
-      task_id: "task-008",
+  test("normalizes measured tool aliases and preserves the complete original input immutably", () => {
+    const athenaInput = { path: "aidlc/example.md", content: "example" };
+    const result = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-009",
       cwd: PROJECT,
       hook_event_name: "PreToolUse",
-      tool_name: "execute_bash",
-      tool_input: { command: "echo do not guess mappings" },
+      tool_name: "write_to_file",
+      tool_input: athenaInput,
+      session_id: "unconfirmed-session-value",
+    }), PROJECT);
+
+    expect(result).toEqual({
+      kind: "dispatch",
+      target: "guard-tool-call",
+      input: {
+        hook_event_name: "PreToolUse",
+        cwd: PROJECT,
+        tool_name: "Write",
+        tool_input: { path: "aidlc/example.md", content: "example", file_path: "aidlc/example.md" },
+      },
+    });
+    expect(athenaInput).toEqual({ path: "aidlc/example.md", content: "example" });
+    if (result.kind === "dispatch") expect(result.input).not.toHaveProperty("session_id");
+  });
+
+  test("maps PostToolUse Write data to audit, forwards the response, and ignores unrelated tools", () => {
+    const payload = {
+      task_id: "task-010",
+      cwd: PROJECT,
+      hook_event_name: "PostToolUse",
+      tool_name: "write_to_file",
+      tool_input: { path: "aidlc/example.md", content: "example" },
+      tool_response: "written",
+      session_id: "unconfirmed-session-value",
+    };
+    const after = normalizeAthenaHookInput(JSON.stringify(payload), PROJECT);
+    const unknown = normalizeAthenaHookInput(JSON.stringify({ ...payload, tool_name: "unmeasured_tool" }), PROJECT);
+
+    expect(after).toEqual({
+      kind: "dispatch",
+      target: "write-audit-log",
+      input: {
+        hook_event_name: "PostToolUse",
+        cwd: PROJECT,
+        tool_name: "Write",
+        tool_input: { path: "aidlc/example.md", content: "example", file_path: "aidlc/example.md" },
+        tool_response: "written",
+      },
+    });
+    expect(unknown).toEqual({ kind: "ignore" });
+  });
+
+  test("normalizes confirmed Athena Read and Bash tool names", () => {
+    const read = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-011", cwd: PROJECT, hook_event_name: "PreToolUse",
+      tool_name: "read_file", tool_input: { path: "README.md" },
+    }), PROJECT);
+    const command = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-012", cwd: PROJECT, hook_event_name: "PreToolUse",
+      tool_name: "execute_command", tool_input: { command: "echo safe" },
+    }), PROJECT);
+
+    expect(read).toMatchObject({ kind: "dispatch", target: "guard-tool-call", input: { tool_name: "Read", tool_input: { file_path: "README.md" } } });
+    expect(command).toMatchObject({ kind: "dispatch", target: "guard-tool-call", input: { tool_name: "Bash", tool_input: { command: "echo safe" } } });
+  });
+
+  test("preserves exit-2 refusals even when stdout contains a structured JSON deny", () => {
+    const structured = normalizeAthenaGuardResult(2, '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Plan approval required"}}\n', "");
+    const stderr = normalizeAthenaGuardResult(2, "", "Plan approval required\n");
+    const allowed = normalizeAthenaGuardResult(0, "", "");
+
+    expect(structured).toEqual({ status: 2, stdout: '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Plan approval required"}}\n', stderr: "" });
+    expect(stderr).toEqual({ status: 2, stdout: "", stderr: "Plan approval required\n" });
+    expect(allowed).toEqual({ status: 0, stdout: "", stderr: "" });
+  });
+
+  test("rejects mapped tool payloads with invalid cwd or input and ignores unmatched events", () => {
+    const base = { task_id: "task-013", hook_event_name: "PreToolUse", tool_name: "read_file", tool_input: { path: "README.md" } };
+    expect(normalizeAthenaHookInput(JSON.stringify({ ...base, cwd: `${PROJECT}-sibling` }), PROJECT)).toEqual({
+      kind: "reject", reason: "cwd is outside the project",
+    });
+    expect(normalizeAthenaHookInput(JSON.stringify({ ...base, cwd: PROJECT, tool_input: [] }), PROJECT).kind).toBe("reject");
+    expect(normalizeAthenaHookInput(JSON.stringify({ ...base, cwd: PROJECT, hook_event_name: "PostToolUseFailure" }), PROJECT)).toEqual({ kind: "ignore" });
+  });
+
+  test("rejects oversized payloads and ignores unmapped core tool names", () => {
+    expect(normalizeAthenaHookInput(" ".repeat(128 * 1024 + 1), PROJECT).kind).toBe("reject");
+    expect(normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-008", cwd: PROJECT, hook_event_name: "PreToolUse",
+      tool_name: "execute_bash", tool_input: { command: "echo do not guess mappings" },
     }), PROJECT)).toEqual({ kind: "ignore" });
   });
 });
@@ -298,19 +423,42 @@ describe("Athena first project config projection", () => {
       timeout: 60_000,
     });
 
+    const registryPath = join(project, ".athena", "hooks.json");
+    mkdirSync(join(project, ".athena"), { recursive: true });
+    writeFileSync(registryPath, JSON.stringify({
+      hooks: {
+        TeamEvent: [{ matcher: ".*", hooks: [{ type: "command", command: "team-hook" }] }],
+      },
+    }, null, 2));
     const first = configure();
     expect(first.error, `${first.stdout ?? ""}${first.stderr ?? ""}`).toBeUndefined();
     expect(first.status, `${first.stdout ?? ""}${first.stderr ?? ""}`).toBe(0);
     const harnessRoot = join(project, ".athena");
     expect(existsSync(join(harnessRoot, "tools", "data", "harness.json"))).toBe(true);
     expect(existsSync(join(harnessRoot, "hooks", "aidlc-athenacode-adapter.ts"))).toBe(true);
+    expect(existsSync(join(project, ".athena", "hooks.json"))).toBe(true);
+    const rootRegistry = JSON.parse(readFileSync(registryPath, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<Record<string, unknown>> }>> };
+    expect(rootRegistry.hooks.TeamEvent?.[0]?.hooks ?? []).toContainEqual({ type: "command", command: "team-hook" });
+    expect(rootRegistry.hooks).toHaveProperty("SessionStart");
+    expect(rootRegistry.hooks).toHaveProperty("PreToolUse");
+    expect(rootRegistry.hooks).toHaveProperty("PostToolUse");
+    expect(rootRegistry.hooks).toHaveProperty("Stop");
+    expect(rootRegistry.hooks).not.toHaveProperty("UserPromptSubmit");
+    const baseline = JSON.parse(readFileSync(join(harnessRoot, "tools", "data", "aidlc-manifest.json"), "utf8")) as {
+      files: Record<string, string>;
+      rootContributions: Record<string, unknown>;
+    };
+    expect(baseline.files[".athena/hooks.json"]).toBeUndefined();
+    expect(baseline.rootContributions[".athena/hooks.json"]).toBeDefined();
     expect(existsSync(join(harnessRoot, "skills", "aidlc", "SKILL.md"))).toBe(true);
     expect(existsSync(join(project, ".athenamodes"))).toBe(true);
     const beforeRefresh = projectionSnapshot(harnessRoot);
+    const registryBeforeRefresh = readFileSync(registryPath, "utf8");
 
     const refreshed = configure();
     expect(refreshed.error, `${refreshed.stdout ?? ""}${refreshed.stderr ?? ""}`).toBeUndefined();
     expect(refreshed.status, `${refreshed.stdout ?? ""}${refreshed.stderr ?? ""}`).toBe(0);
     expect(projectionSnapshot(harnessRoot)).toEqual(beforeRefresh);
+    expect(readFileSync(registryPath, "utf8")).toBe(registryBeforeRefresh);
   });
 });

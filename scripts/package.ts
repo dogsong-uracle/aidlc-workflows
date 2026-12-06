@@ -712,6 +712,10 @@ function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManife
     .filter((entry) => statSync(join(outRoot, entry)).isDirectory())
     .filter((entry) => !rootIntegrationPaths.has(entry) && !onlyRootIntegrations(entry))
     .sort();
+  const managedFileExclusions = m.rootIntegrations
+    .filter((integration) => integration.policy === "json-registry")
+    .map((integration) => integration.path)
+    .filter((path) => managedDirectories.some((directory) => path.startsWith(`${directory}/`)));
   const allowedTopLevel = new Set([
     ...managedDirectories,
     ...m.rootIntegrations.map((item) => item.path.split("/")[0]),
@@ -723,7 +727,7 @@ function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManife
     throw new Error(`[${m.name}] unclassified projection entries: ${unclassified.join(", ")}`);
   }
   const rootIntegrations = m.rootIntegrations.map((integration) => {
-    if (copyStartsWithout(integration) || integration.policy === "json-entries") {
+    if (copyStartsWithout(integration) || integration.policy === "json-entries" || integration.policy === "json-registry") {
       // A copy starts without this file (or leaves the team's own in place);
       // its shipped part rides along so config and the engine can add it
       // without a download.
@@ -777,6 +781,7 @@ function writeProjectionData(outRoot: string, treeRoot: string, m: HarnessManife
         ? { onboarding: `${m.harnessDir}/${m.onboarding.dst}` }
         : {}),
     managedDirectories,
+    ...(managedFileExclusions.length > 0 ? { managedFileExclusions } : {}),
     rootIntegrations: rootIntegrations.map(writtenRootIntegration),
   };
   const stamp = {

@@ -4786,9 +4786,9 @@ export async function collectDoctorReport(
     }
     if (harness === ".athena") {
       results.push({
-        pass: existsSync(join(projectDir, harness, "hooks", "hooks.json")),
-        label: ".athena/hooks/hooks.json present (Athena hook wiring source; host discovery is unverified)",
-        fix: projectedFileRepair("athenacode", ".athena/hooks/hooks.json"),
+        pass: existsSync(join(projectDir, ".athena", "hooks.json")),
+        label: ".athena/hooks.json present (Athena hook registry file; host discovery and enforcement are unverified)",
+        fix: projectedFileRepair("athenacode", ".athena/hooks.json"),
       });
     }
     if (harness === ".aidlc") {

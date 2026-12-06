@@ -260,6 +260,17 @@ function rootValue(text: string): { root: JsonNode; value: Record<string, unknow
   return root?.kind === "object" && isRecord(value) ? { root, value } : null;
 }
 
+export function jsonRegistryIsEmpty(text: string, spec: JsonRegistrySpec): boolean {
+  if (!jsonRegistrySpecIsSafe(spec)) return false;
+  const parsed = rootValue(text);
+  if (!parsed) return false;
+  const keys = Object.keys(parsed.value);
+  if (keys.length !== 1 || keys[0] !== spec.key || !isRecord(parsed.value[spec.key])) return false;
+  const registry = parsed.value[spec.key] as Record<string, unknown>;
+  const registrations = rows(parsed.value, spec);
+  return registrations !== null && registrations.length === 0 && Object.keys(registry).length === 0;
+}
+
 function rowsInRoot(value: unknown, spec: JsonRegistrySpec, allowMissing = false): Row[] | null {
   if (!isRecord(value)) return null;
   if (value[spec.key] === undefined && allowMissing) return [];
@@ -367,8 +378,12 @@ export function mergeJsonRegistry(current: string, shippedText: string, spec: Js
     if (existing && priorHash && existing.hash !== priorHash) {
       return { conflict: "a recorded project registry handler was locally modified" };
     }
-    if (existing && priorHash && existing.hash !== priorHash) {
-      return { conflict: "a recorded project registry handler was locally modified" };
+    if (!existing && priorHash) {
+      const identityEdits = present.filter((candidate) => candidate.event === row.event &&
+        canonical(candidate.matcher ?? null) === canonical(row.matcher ?? null));
+      if (identityEdits.length > 0) {
+        return { conflict: "a recorded project registry handler identity was changed" };
+      }
     }
     if (!existing) {
       const nextText = addHandler(text, spec, row);

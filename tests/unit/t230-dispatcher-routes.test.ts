@@ -2303,7 +2303,8 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
     expect(labels).not.toContain("settings.json present");
     expect(labels).not.toContain("plugin/aidlc-opencode-adapter.ts present (hook wiring)");
     expect(labels.some((label) => label.includes("aidlc-athenacode-adapter.ts present"))).toBe(true);
-    expect(labels.some((label) => label.includes(".athena/hooks/hooks.json"))).toBe(true);
+    expect(labels.some((label) => label.includes(".athena/hooks.json present") && label.includes("discovery and enforcement are unverified"))).toBe(true);
+    expect(labels.some((label) => label.includes(".athena/hooks/hooks.json"))).toBe(false);
     expect(labels.some((label) => label.includes("commands/aidlc.md present"))).toBe(true);
   });
 

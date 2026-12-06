@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
+import { jsonRegistryIsEmpty, mergeJsonRegistry, type JsonRegistrySpec } from "./aidlc-json-registry.ts";
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { proveMessage } from "./aidlc-message-store.ts";
 import { spawnSync } from "node:child_process";
@@ -73,6 +74,7 @@ import {
   removeJsoncSetting,
   replaceJsoncSetting,
   copyStartsWithout,
+  jsonRegistrySpecIsSafe,
   rootBlockPath,
   rootIntegrationTarget,
   sha256Bytes,
@@ -428,6 +430,7 @@ import {
 
 type RootContribution =
   | { policy: "managed-block"; hash: string; marker?: string }
+  | { policy: "json-registry"; entries: Record<string, string>; spec: JsonRegistrySpec; created?: boolean }
   | { policy: "json-map"; entries: Record<string, string>; key?: string }
   | { policy: "json-array"; entries: Record<string, string>; key: string }
   | { policy: "whole-file"; hash: string }
@@ -4715,6 +4718,9 @@ function contributionValid(entry: unknown): boolean {
         (entry.created === undefined || typeof entry.created === "boolean");
     case "json-entries":
       return isStringMap(entry.entries) && (entry.created === undefined || typeof entry.created === "boolean");
+    case "json-registry":
+      return isStringMap(entry.entries) && jsonRegistrySpecIsSafe(entry.spec) &&
+        (entry.created === undefined || typeof entry.created === "boolean");
     default:
       return false;
   }
@@ -10260,6 +10266,7 @@ function planManagedFiles(
       const rel = join(directory, nested).replaceAll("\\", "/");
       if (workspaceState(rel)) continue;
       shipped.add(rel);
+      if (descriptor.managedFileExclusions?.includes(rel)) continue;
       const source = join(sourceRoot, rel);
       const target = join(projectDir, rel);
       const targetExists = pathPresent(target);
@@ -10700,7 +10707,7 @@ function planRootIntegrations(
   for (const integration of descriptor.rootIntegrations) {
     // The shipped list a copy starts without travels in root-blocks; config run
     // from the project's own files merges it into the team's file, if any.
-    const shippedCopy = ownBytes && copyStartsWithout(integration)
+    const shippedCopy = ownBytes && (copyStartsWithout(integration) || integration.policy === "json-registry")
       ? rootBlockPath(join(sourceRoot, descriptor.harnessDir), integration)
       : "";
     // Read only through no symlink, so the copy cannot point at another file.
@@ -11072,6 +11079,34 @@ function planRootIntegrations(
       }
       continue;
     }
+    if (integration.policy === "json-registry") {
+      if (!integration.registry) {
+        actions.push({ path: targetRel, action: "conflict", detail: "missing JSON registry contract" });
+        continue;
+      }
+      const shippedText = readFileSync(sourcePath, "utf-8");
+      const priorEntries = priorContribution?.policy === "json-registry" ? priorContribution.entries : {};
+      const merged = mergeJsonRegistry(current, shippedText, integration.registry, { entries: priorEntries });
+      if ("conflict" in merged) {
+        actions.push({ path: targetRel, action: "conflict", detail: merged.conflict });
+        continue;
+      }
+      const created = !targetExists ||
+        (priorContribution?.policy === "json-registry" && priorContribution.created === true);
+      contributions[integration.path] = {
+        policy: "json-registry",
+        entries: merged.ownership.entries,
+        spec: integration.registry,
+        ...(created ? { created: true } : {}),
+      };
+      if (merged.text === current) actions.push({ path: targetRel, action: "preserve" });
+      else if (!lossless) notUtf8();
+      else {
+        operations.push(writeOperation(targetRel, merged.text, expected(targetPath)));
+        actions.push({ path: targetRel, action: targetExists ? "merge" : "create" });
+      }
+      continue;
+    }
     if (integration.policy === "json-entries") {
       // A team's own JSON file (opencode.json): AI-DLC adds its entries that
       // are absent, follows the ones it wrote while nobody changed them, and
@@ -11308,6 +11343,26 @@ function planRemovedRootIntegrations(
       }
       operations.push(writeOperation(targetRel, jsonFileText(parsed, text), expected(targetPath)));
       actions.push({ path, action: "merge", detail: "removed retired JSON entries" });
+      continue;
+    }
+    if (contribution.policy === "json-registry") {
+      const spec = contribution.spec;
+      const merged = mergeJsonRegistry(text, JSON.stringify({ [spec.key]: {} }), spec, {
+        entries: contribution.entries,
+      });
+      if ("conflict" in merged) {
+        actions.push({ path, action: "conflict", detail: merged.conflict });
+        continue;
+      }
+      if (merged.text === text) {
+        actions.push({ path, action: "preserve", detail: "retired registrations were changed or already removed" });
+      } else if (contribution.created && jsonRegistryIsEmpty(merged.text, spec)) {
+        operations.push({ kind: "remove", path: targetRel, expected: expected(targetPath) });
+        actions.push({ path, action: "remove", detail: NO_LONGER_SHIPPED });
+      } else {
+        operations.push(writeOperation(targetRel, merged.text, expected(targetPath)));
+        actions.push({ path, action: "merge", detail: "removed retired registry handlers" });
+      }
       continue;
     }
     if (contribution.policy === "jsonc-settings") {

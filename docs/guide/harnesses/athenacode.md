@@ -106,10 +106,14 @@ This adds or updates AI-DLC's managed project integrations. Review an existing
 - **Project modes:** `.athenamodes` contains the conductor and the 13 other
   standard AI-DLC personas. Their `read`, `edit`, and `command` groups define
   each mode's configured tool access.
-- **Hooks:** the wrapper provides `.athena/hooks/hooks.json` with adapter calls
-  for `SessionStart` (startup/resume) and `Stop`, mapped to AI-DLC's core
-  session-start and continue-workflow handlers. It does not register
-  `PreToolUse`/`PostToolUse` guard mappings or use `UserPromptSubmit`.
+- **Hooks:** configuration merges AI-DLC registrations into the project-root
+  `.athena/hooks.json` registry and preserves other registrations. The authored
+  entries map `SessionStart` and `Stop` to the lifecycle adapters, `PreToolUse`
+  tool calls to the guard adapter, and successful `PostToolUse` writes to audit
+  and sensor adapters. `UserPromptSubmit` is not registered or used for human
+  presence or approval. Source-level tests cover the projection and mapping;
+  Athena IDE discovery and runtime enforcement remain unverified, so do not rely
+  on hooks as a security boundary.
 - **Human decisions and gates:** AI-DLC records workflow decisions and approval
   results in the project workspace. The wrapper supplies the project command and
   mode definitions; `aidlc doctor` reports project-file status.
@@ -122,9 +126,9 @@ This adds or updates AI-DLC's managed project integrations. Review an existing
 ## Configuration checks
 
 `aidlc config` installs or refreshes the project files, and `aidlc doctor` reports
-their local configuration status. The Athena wrapper supplies the project
-command, mode definitions, and SessionStart/Stop hook adapters. Athena Code
-provides the interactive command and permission controls.
+their local configuration status, including the root hook registry file. Athena
+Code provides the interactive command and permission controls; the doctor check
+does not establish host discovery or hook enforcement.
 
 ## Next steps
 

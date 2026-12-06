@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { VERSION_ID } from "./aidlc-channel.ts";
+import { jsonRegistrySpecIsSafe, type JsonRegistrySpec } from "./aidlc-json-registry.ts";
+export { jsonRegistrySpecIsSafe } from "./aidlc-json-registry.ts";
 
 export type ProjectionStamp = {
   schemaVersion: 1;
@@ -12,9 +14,11 @@ export type ProjectionStamp = {
 
 export type RootIntegration = {
   path: string;
-  /** jsonc-settings adds each shipped top-level key that is absent and never changes a key someone else set. */
-  /** json-entries adds AI-DLC's own entries (values and array strings, at any depth) to a team's JSON file. */
-  policy: "managed-block" | "json-map" | "json-array" | "whole-file" | "jsonc-settings" | "json-entries";
+  /** jsonc-settings adds absent top-level settings without changing settings the team set. */
+  /** json-entries merges AI-DLC-owned values and strings at any depth in a team's JSON file. */
+  /** json-registry merges identified hook registrations and preserves every other registration. */
+  policy: "managed-block" | "json-map" | "json-array" | "whole-file" | "jsonc-settings" | "json-entries" | "json-registry";
+  registry?: JsonRegistrySpec;
   marker?: string;
   /** union combines shipped line sets (.gitignore); identical lets any declaring harness own byte-identical content; absent is exclusive. */
   shared?: "union" | "identical";
@@ -32,7 +36,7 @@ export type RootIntegration = {
 // with "whole-file", which 2.10.0 accepts, in `policy`; reading a projection
 // puts the real policy back when this release knows it, and otherwise keeps
 // "whole-file", so this release can install a later one in turn.
-const EXTENDED_POLICIES: readonly string[] = ["jsonc-settings", "json-entries"];
+const EXTENDED_POLICIES: readonly string[] = ["jsonc-settings", "json-entries", "json-registry"];
 
 export function writtenRootIntegration<T extends { policy: string }>(
   integration: T,
@@ -65,6 +69,7 @@ export type ProjectionDescriptor = {
   harnessDir: string;
   onboarding?: string;
   managedDirectories: string[];
+  managedFileExclusions?: string[];
   legacyManagedFileHashes?: Record<string, string[]>;
   // Files a copy-era release shipped for copying that this release no longer
   // ships, and the bytes each was shipped with (scripts/copy-era-files.ts).
@@ -540,7 +545,19 @@ export function validateProjectionDescriptor(
     ) {
       throw new Error(`${root}: ${safe} has an invalid shared mode`);
     }
-    declare(safe);
+    if (declared.has(safe)) throw new Error(`${root}: duplicate projected path ${safe}`);
+    const parent = safe.slice(0, safe.lastIndexOf("/"));
+    const overlapsManagedDirectory = descriptor.managedDirectories.includes(parent);
+    const allowedManagedOverlap = integration.policy === "json-registry" &&
+      descriptor.managedFileExclusions?.includes(safe) === true &&
+      overlapsManagedDirectory && safe.slice(parent.length + 1).split("/").length === 1;
+    if ([...declared].some((prior) =>
+      (safe.startsWith(`${prior}/`) || prior.startsWith(`${safe}/`)) &&
+      !(allowedManagedOverlap && prior === parent)
+    )) {
+      throw new Error(`${root}: overlapping projected paths include ${safe}`);
+    }
+    declared.add(safe);
     assertProjectionPathHasNoSymlinks(root, safe);
     // Checked even when the file and its copy are absent: the marker names the copy.
     if (integration.policy !== "managed-block" && integration.marker !== undefined) {
@@ -556,8 +573,25 @@ export function validateProjectionDescriptor(
     if (!existsSync(path) || !lstatSync(path).isFile()) {
       throw new Error(`${root}: root integration is missing or invalid: ${safe}`);
     }
-    if (!["managed-block", "json-map", "json-array", "whole-file", "jsonc-settings", "json-entries"].includes(integration.policy)) {
+    if (!["managed-block", "json-map", "json-array", "whole-file", "jsonc-settings", "json-entries", "json-registry"].includes(integration.policy)) {
       throw new Error(`${root}: ${safe} has an invalid integration policy`);
+    }
+    if (integration.policy === "json-registry") {
+      if (!jsonRegistrySpecIsSafe(integration.registry)) {
+        throw new Error(`${root}: ${safe} has an invalid JSON registry contract`);
+      }
+      const block = rootBlockPath(join(root, descriptor.harnessDir), integration);
+      let shipped: unknown;
+      try {
+        shipped = readJsonFile(block);
+      } catch {
+        shipped = undefined;
+      }
+      if (!plainObject(shipped) || Object.keys(shipped).length === 0) {
+        throw new Error(`${root}: ${safe} must ship a JSON registry fragment`);
+      }
+    } else if (integration.registry !== undefined) {
+      throw new Error(`${root}: ${safe} has a registry contract without json-registry policy`);
     }
     if (integration.policy === "json-entries") {
       // In a project's own tree the root file is the team's, with AI-DLC's
@@ -622,6 +656,31 @@ export function validateProjectionDescriptor(
       }
     }
   }
+  if (descriptor.managedFileExclusions !== undefined) {
+    if (!Array.isArray(descriptor.managedFileExclusions)) {
+      throw new Error(`${root}: managed file exclusions are invalid`);
+    }
+    const seen = new Set<string>();
+    for (const file of descriptor.managedFileExclusions) {
+      const safe = safeRelativePath(file, "managed file exclusion");
+      if (seen.has(safe)) throw new Error(`${root}: duplicate managed file exclusion ${safe}`);
+      seen.add(safe);
+      if (!descriptor.managedDirectories.some((directory) => safe.startsWith(`${directory}/`))) {
+        throw new Error(`${root}: managed file exclusion is outside managed directories: ${safe}`);
+      }
+      if (!descriptor.rootIntegrations.some((integration) =>
+        integration.path === safe && integration.policy === "json-registry"
+      )) {
+        throw new Error(`${root}: managed file exclusion has no json-registry owner: ${safe}`);
+      }
+      if (!declared.has(safe)) throw new Error(`${root}: managed file exclusion is not projected as a root integration: ${safe}`);
+      assertProjectionPathHasNoSymlinks(root, safe);
+      const path = join(root, safe);
+      if (!existsSync(path) || !lstatSync(path).isFile()) {
+        throw new Error(`${root}: managed file exclusion is missing or invalid: ${safe}`);
+      }
+    }
+  }
 }
 
 // The default space's memory files the team writes: Practices Discovery
@@ -664,7 +723,7 @@ export function copyStartsWithout(integration: { policy: string; optional?: bool
 // harness folder a copy brings along. Only a managed block has a marker.
 export function shipsRootBlock(integration: { policy: string; optional?: boolean }): boolean {
   return integration.policy === "managed-block" || integration.policy === "json-entries" ||
-    copyStartsWithout(integration);
+    integration.policy === "json-registry" || copyStartsWithout(integration);
 }
 
 export function rootBlockPath(

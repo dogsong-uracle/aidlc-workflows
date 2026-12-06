@@ -1,4 +1,4 @@
-// covers: file:core/tools/aidlc-json-registry.ts
+// covers: function:jsonRegistryIsEmpty, file:core/tools/aidlc-json-registry.ts
 //
 // The JSON registry merge helper owns only manifest-identified registrations. It
 // preserves the project's other events, matchers, handlers, and metadata, and
@@ -6,6 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  jsonRegistryIsEmpty,
   mergeJsonRegistry,
   registryOwnershipKey,
   type JsonRegistryOwnership,
@@ -58,6 +59,12 @@ function merge(
 }
 
 describe("JSON registry root integration ownership", () => {
+  test("recognizes only a registry-only empty object as removable", () => {
+    expect(jsonRegistryIsEmpty('{"hooks":{}}', SPEC)).toBe(true);
+    expect(jsonRegistryIsEmpty('{"hooks":{"PreToolUse":[]}}', SPEC)).toBe(false);
+    expect(jsonRegistryIsEmpty('{"hooks":{},"teamSetting":true}', SPEC)).toBe(false);
+    expect(jsonRegistryIsEmpty('{"hooks":', SPEC)).toBe(false);
+  });
   test("creates a missing registry file from only the shipped fragment and records its registration", () => {
     const result = merge("");
     expect("conflict" in result).toBe(false);
@@ -117,6 +124,19 @@ describe("JSON registry root integration ownership", () => {
     expect(registrations(second.text)).toContainEqual(USER_HOOK);
     expect(registrations(second.text)).not.toContainEqual(AIDLC_V1);
   });
+
+  test("conflicts instead of duplicating a recorded handler whose identity was locally changed", () => {
+    const first = merge('{"hooks":{}}');
+    expect("conflict" in first).toBe(false);
+    if ("conflict" in first) return;
+    const edited = first.text.replace(AIDLC_V1.command, "team replacement command");
+
+    const next = merge(edited, SHIPPED_V2, first.ownership);
+
+    expect("conflict" in next).toBe(true);
+    expect(registrations(edited)).toEqual([{ ...AIDLC_V1, command: "team replacement command" }]);
+  });
+
 
   test("does not overwrite a recorded registration changed by the project", () => {
     const first = merge('{"hooks":{}}');
