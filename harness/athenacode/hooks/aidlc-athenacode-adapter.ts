@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Athena Code adapter normalizes the measured 1.0.15 hook payload into core hook contracts.
+// Athena Code adapter maps inspected 1.0.15 fields to core contracts; unobserved event delivery stays unverified.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -11,6 +11,10 @@ const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const CORE_TARGETS = Object.freeze({
   SessionStart: "session-start",
+  UserPromptSubmit: "record-human-turn",
+  SubagentStart: "subagent-start",
+  SubagentStop: "log-subagent",
+  PreCompact: "validate-state",
   Stop: "continue-workflow",
   PreToolUse: "guard-tool-call",
 } as const);
@@ -20,13 +24,18 @@ const ATHENA_TO_CORE_TOOLS: Readonly<Record<string, string>> = Object.freeze({
   execute_command: "Bash",
 });
 
-type CoreTarget = (typeof CORE_TARGETS)[keyof typeof CORE_TARGETS] | "write-audit-log" | "run-sensors";
+type CoreTarget = (typeof CORE_TARGETS)[keyof typeof CORE_TARGETS] | "write-audit-log" | "run-sensors" | "deliver-stage-rules" | "log-subagent";
+const SAFE_AGENT_TYPE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 type AthenaPayload = {
   task_id: string;
   cwd: string;
   hook_event_name: string;
   source?: string;
+  prompt?: unknown;
+  agent_type?: unknown;
+  agent_id?: unknown;
   stop_hook_active?: boolean;
   last_assistant_message?: string;
   tool_name?: string;
@@ -102,7 +111,20 @@ export function normalizeAthenaHookInput(raw: string, projectDir: string): Athen
   if (typeof payload.hook_event_name !== "string") {
     return { kind: "reject", reason: "hook_event_name is missing" };
   }
-  if (payload.hook_event_name === "UserPromptSubmit") return { kind: "ignore" };
+  if (payload.hook_event_name === "UserPromptSubmit") {
+    if (payload.prompt !== undefined && typeof payload.prompt !== "string") {
+      return { kind: "reject", reason: "UserPromptSubmit prompt must be text" };
+    }
+    return {
+      kind: "dispatch",
+      target: "record-human-turn",
+      input: {
+        hook_event_name: "UserPromptSubmit",
+        cwd,
+        ...(typeof payload.prompt === "string" ? { prompt: payload.prompt } : {}),
+      },
+    };
+  }
 
   if (payload.hook_event_name === "SessionStart") {
     if (payload.source !== "startup" && payload.source !== "resume") {
@@ -133,6 +155,33 @@ export function normalizeAthenaHookInput(raw: string, projectDir: string): Athen
           ? { last_assistant_message: payload.last_assistant_message }
           : {}),
       },
+    };
+  }
+
+  if (payload.hook_event_name === "SubagentStart" || payload.hook_event_name === "SubagentStop") {
+    const agentType = typeof payload.agent_type === "string" && SAFE_AGENT_TYPE.test(payload.agent_type)
+      ? payload.agent_type
+      : undefined;
+    const agentId = typeof payload.agent_id === "string" && SAFE_AGENT_ID.test(payload.agent_id)
+      ? payload.agent_id
+      : undefined;
+    return {
+      kind: "dispatch",
+      target: payload.hook_event_name === "SubagentStart" ? "subagent-start" : "log-subagent",
+      input: {
+        hook_event_name: payload.hook_event_name,
+        cwd,
+        ...(agentType ? { agent_type: agentType } : {}),
+        ...(agentId ? { agent_id: agentId } : {}),
+      },
+    };
+  }
+
+  if (payload.hook_event_name === "PreCompact") {
+    return {
+      kind: "dispatch",
+      target: "validate-state",
+      input: { hook_event_name: "PreCompact", cwd },
     };
   }
 
@@ -228,6 +277,11 @@ export async function run(target: string, input: string, _extraArgs: string[] = 
     return 1;
   }
   if (normalized.target === "guard-tool-call") return runGuardGroup(normalized.input, projectDir);
+  if (normalized.target === "subagent-start") {
+    const delivered = runCore("deliver-stage-rules", normalized.input, projectDir);
+    const recorded = runCore("log-subagent", normalized.input, projectDir);
+    return delivered !== 0 ? delivered : recorded;
+  }
   if (normalized.target === "write-audit-log") {
     const audit = runCore("write-audit-log", normalized.input, projectDir);
     if (audit !== 0) return audit;

@@ -21,7 +21,9 @@ This project carries AI-DLC's project-local runtime in ".athena/". Start or cont
     sections_before_resumption: `## What's different on this harness
 
 - Athena Code 1.0.15's observed \`read_file\`, \`write_to_file\`, and \`execute_command\` names map to AI-DLC Read, Write and Bash inputs for PreToolUse. Successful PostToolUse Write calls are mapped to audit and sensor hooks.
-- \`UserPromptSubmit\` is inert in the installed version. AI-DLC does not register it or use it for human presence or approval. The payload has no verified session ID, so \`task_id\` is never treated as a session ID.
+- AI-DLC registers \`UserPromptSubmit\` to pass a string \`prompt\`, when present, to its human-turn recorder. The installed Athena Code 1.0.15 dispatcher was found to return before running handlers for this event, so delivery is not established. No verified session ID is available: \`task_id\` is never treated as one, and this event is not trusted as proof of human identity or approval.
+- AI-DLC registers \`SubagentStart\`/\`SubagentStop\` and \`PreCompact\` in the project hook registry: subagent start delivers active-stage rules and records dispatch, subagent stop records completion, and pre-compact validates workflow state. These commands run automatically if Athena dispatches those events. Athena Code 1.0.15's static bundle investigation did not locate dispatcher or payload handling for these event names; preview runtime dispatch and visible effects remain unverified.
+
 - The source mapping and hook registry have unit coverage; actual Athena IDE discovery and enforcement are not verified by that coverage. Continue using Athena's normal trust and permission controls.`,
     sections_after_resumption: "",
   },

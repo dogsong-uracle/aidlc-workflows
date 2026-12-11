@@ -1,9 +1,9 @@
 // covers: file:harness/athenacode/manifest.ts, file:harness/athenacode/hooks/aidlc-athenacode-adapter.ts
 // covers: function:resolveAction, file:core/tools/aidlc-json-registry.ts
 //
-// Athena Code 1.0.15 is wired only to the event and field contracts confirmed
-// from its installed bundle. No test treats an unmeasured UI block as proof of
-// runtime enforcement, and task_id is never upgraded into a session identity.
+// Athena Code 1.0.15 is wired to its inspected event and field contracts. The
+// inert UserPromptSubmit route is present for hosts that dispatch it, but does
+// not establish runtime delivery; task_id is never a session identity.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -102,7 +102,7 @@ describe("Athena Code authored harness contract", () => {
     expect([...slugs].sort()).toEqual(["aidlc", ...coreAgentSlugs].sort());
   });
 
-  test("the root hook registry is additive and registers only confirmed tool events", () => {
+  test("the persistent root hook registry wires subagent and compact candidate hooks", () => {
     const manifest = harnessByName("athenacode").manifest;
     const rootIntegration = manifest.rootIntegrations.filter(({ path }) => path === ".athena/hooks.json");
     const registry = JSON.parse(readFileSync(join(ROOT, "harness", "athenacode", "hooks.json"), "utf8")) as {
@@ -115,7 +115,22 @@ describe("Athena Code authored harness contract", () => {
       registry: { key: "hooks", matcherKey: "matcher", handlersKey: "hooks", identityKey: "command" },
     });
     expect(manifest.harnessFiles).toContainEqual({ src: "hooks.json", dst: ".athena/hooks.json", projectRoot: true });
-    expect(Object.keys(registry.hooks).sort()).toEqual(["PostToolUse", "PreToolUse", "SessionStart", "Stop"]);
+    expect(Object.keys(registry.hooks).sort()).toEqual([
+      "PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit",
+    ]);
+    expect(registry.hooks.UserPromptSubmit[0]?.matcher).toBe(".*");
+    expect(registry.hooks.UserPromptSubmit[0]?.hooks[0]?.command).toContain("record-human-turn");
+    for (const [event, target] of [
+      ["SubagentStart", "subagent-start"],
+      ["SubagentStop", "log-subagent"],
+      ["PreCompact", "validate-state"],
+    ]) {
+      const groups = registry.hooks[event] ?? [];
+      expect(groups).toHaveLength(1);
+      expect(groups[0]?.matcher).toBe(".*");
+      expect(groups[0]?.hooks).toHaveLength(1);
+      expect(groups[0]?.hooks[0]?.command).toContain(target);
+    }
     expect(registry.hooks.PreToolUse[0]?.matcher).toBe("^(read_file|write_to_file|execute_command)$");
     expect(registry.hooks.PreToolUse[0]?.hooks[0]?.command).toContain("guard-tool-call");
     expect(registry.hooks.PostToolUse[0]?.matcher).toBe("^write_to_file$");
@@ -152,8 +167,12 @@ describe("Athena Code authored harness contract", () => {
     expect(renderer).toContain("numbered prose options in chat");
   });
 
-  test("the engine dispatcher resolves only the Athena adapter file for its route", () => {
+  test("the engine dispatcher resolves Athena adapter routes for session, human-turn, subagent, and compact hooks", () => {
     const action = resolveAction(["engine", "adapter", "athenacode", "session-start"]);
+    const humanTurn = resolveAction(["engine", "adapter", "athenacode", "record-human-turn"]);
+    const subagentStart = resolveAction(["engine", "adapter", "athenacode", "subagent-start"]);
+    const subagentStop = resolveAction(["engine", "adapter", "athenacode", "log-subagent"]);
+    const compact = resolveAction(["engine", "adapter", "athenacode", "validate-state"]);
 
     expect(action).toMatchObject({
       type: "adapter",
@@ -161,6 +180,15 @@ describe("Athena Code authored harness contract", () => {
       target: "session-start",
       extraArgs: [],
     });
+    expect(humanTurn).toMatchObject({
+      type: "adapter",
+      harness: "athenacode",
+      target: "record-human-turn",
+      extraArgs: [],
+    });
+    expect(subagentStart).toMatchObject({ type: "adapter", harness: "athenacode", target: "subagent-start" });
+    expect(subagentStop).toMatchObject({ type: "adapter", harness: "athenacode", target: "log-subagent" });
+    expect(compact).toMatchObject({ type: "adapter", harness: "athenacode", target: "validate-state" });
     if (action.type === "adapter") {
       expect(action.path.endsWith("aidlc-athenacode-adapter.ts")).toBe(true);
     }
@@ -232,7 +260,7 @@ describe("Athena hook payload normalization", () => {
     if (result.kind === "dispatch") expect(result.input).not.toHaveProperty("session_id");
   });
 
-  test("ignores Athena's inert UserPromptSubmit without recording a person or approval", () => {
+  test("routes UserPromptSubmit to the human-turn hook without upgrading task_id to a session", () => {
     const result = normalizeAthenaHookInput(JSON.stringify({
       task_id: "task-002",
       cwd: PROJECT,
@@ -240,7 +268,33 @@ describe("Athena hook payload normalization", () => {
       prompt: "approve",
     }), PROJECT);
 
-    expect(result).toEqual({ kind: "ignore" });
+    expect(result).toEqual({
+      kind: "dispatch",
+      target: "record-human-turn",
+      input: { hook_event_name: "UserPromptSubmit", cwd: PROJECT, prompt: "approve" },
+    });
+    if (result.kind === "dispatch") expect(result.input).not.toHaveProperty("session_id");
+  });
+
+  test("routes a prompt event without prompt text but does not synthesize fields", () => {
+    expect(normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-002b",
+      cwd: PROJECT,
+      hook_event_name: "UserPromptSubmit",
+    }), PROJECT)).toEqual({
+      kind: "dispatch",
+      target: "record-human-turn",
+      input: { hook_event_name: "UserPromptSubmit", cwd: PROJECT },
+    });
+  });
+
+  test("rejects malformed UserPromptSubmit prompt values", () => {
+    expect(normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-002c",
+      cwd: PROJECT,
+      hook_event_name: "UserPromptSubmit",
+      prompt: { text: "not a string" },
+    }), PROJECT)).toEqual({ kind: "reject", reason: "UserPromptSubmit prompt must be text" });
   });
 
   test("rejects missing or invalid common fields and malformed JSON values", () => {
@@ -367,7 +421,54 @@ describe("Athena hook payload normalization", () => {
     expect(allowed).toEqual({ status: 0, stdout: "", stderr: "" });
   });
 
-  test("rejects mapped tool payloads with invalid cwd or input and ignores unmatched events", () => {
+  test("maps subagent and compact candidates to core hooks without promoting task_id", () => {
+    const start = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-subagent",
+      cwd: PROJECT,
+      hook_event_name: "SubagentStart",
+      agent_type: "aidlc-developer-agent",
+      agent_id: "agent-123",
+    }), PROJECT);
+    const stop = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-subagent-stop",
+      cwd: PROJECT,
+      hook_event_name: "SubagentStop",
+      agent_type: "aidlc-developer-agent",
+      agent_id: "agent-123",
+      last_assistant_message: "ignored without an audited session contract",
+    }), PROJECT);
+    const compact = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-compact",
+      cwd: PROJECT,
+      hook_event_name: "PreCompact",
+    }), PROJECT);
+
+    expect(start).toEqual({
+      kind: "dispatch", target: "subagent-start",
+      input: { hook_event_name: "SubagentStart", cwd: PROJECT, agent_type: "aidlc-developer-agent", agent_id: "agent-123" },
+    });
+    expect(stop).toEqual({
+      kind: "dispatch", target: "log-subagent",
+      input: { hook_event_name: "SubagentStop", cwd: PROJECT, agent_type: "aidlc-developer-agent", agent_id: "agent-123" },
+    });
+    expect(compact).toEqual({
+      kind: "dispatch", target: "validate-state",
+      input: { hook_event_name: "PreCompact", cwd: PROJECT },
+    });
+    for (const result of [start, stop, compact]) {
+      if (result.kind === "dispatch") expect(result.input).not.toHaveProperty("session_id");
+    }
+  });
+
+  test("drops malformed subagent identifiers and ignores unhandled events", () => {
+    const start = normalizeAthenaHookInput(JSON.stringify({
+      task_id: "task-subagent-malformed", cwd: PROJECT, hook_event_name: "SubagentStart",
+      agent_type: "bad agent type", agent_id: "../outside",
+    }), PROJECT);
+    expect(start).toEqual({
+      kind: "dispatch", target: "subagent-start",
+      input: { hook_event_name: "SubagentStart", cwd: PROJECT },
+    });
     const base = { task_id: "task-013", hook_event_name: "PreToolUse", tool_name: "read_file", tool_input: { path: "README.md" } };
     expect(normalizeAthenaHookInput(JSON.stringify({ ...base, cwd: `${PROJECT}-sibling` }), PROJECT)).toEqual({
       kind: "reject", reason: "cwd is outside the project",
@@ -437,13 +538,28 @@ describe("Athena first project config projection", () => {
     expect(existsSync(join(harnessRoot, "tools", "data", "harness.json"))).toBe(true);
     expect(existsSync(join(harnessRoot, "hooks", "aidlc-athenacode-adapter.ts"))).toBe(true);
     expect(existsSync(join(project, ".athena", "hooks.json"))).toBe(true);
-    const rootRegistry = JSON.parse(readFileSync(registryPath, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<Record<string, unknown>> }>> };
+    const rootRegistry = JSON.parse(readFileSync(registryPath, "utf8")) as {
+      hooks: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>>;
+    };
     expect(rootRegistry.hooks.TeamEvent?.[0]?.hooks ?? []).toContainEqual({ type: "command", command: "team-hook" });
     expect(rootRegistry.hooks).toHaveProperty("SessionStart");
     expect(rootRegistry.hooks).toHaveProperty("PreToolUse");
     expect(rootRegistry.hooks).toHaveProperty("PostToolUse");
     expect(rootRegistry.hooks).toHaveProperty("Stop");
-    expect(rootRegistry.hooks).not.toHaveProperty("UserPromptSubmit");
+    expect(rootRegistry.hooks).toHaveProperty("UserPromptSubmit");
+    expect(rootRegistry.hooks.UserPromptSubmit?.some((group) =>
+      group.matcher === ".*" && group.hooks.some((hook) => String(hook.command).includes("record-human-turn")),
+    )).toBe(true);
+    for (const [event, target] of [
+      ["SubagentStart", "subagent-start"],
+      ["SubagentStop", "log-subagent"],
+      ["PreCompact", "validate-state"],
+    ]) {
+      const handlers = (rootRegistry.hooks[event] ?? []).flatMap((group) => group.hooks)
+        .filter((hook) => String(hook.command).includes(target));
+      expect(handlers).toHaveLength(1);
+      expect(rootRegistry.hooks[event]?.some((group) => group.matcher === ".*")).toBe(true);
+    }
     const baseline = JSON.parse(readFileSync(join(harnessRoot, "tools", "data", "aidlc-manifest.json"), "utf8")) as {
       files: Record<string, string>;
       rootContributions: Record<string, unknown>;
