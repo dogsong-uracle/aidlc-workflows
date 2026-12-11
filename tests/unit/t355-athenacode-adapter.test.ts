@@ -194,6 +194,15 @@ describe("Athena Code authored harness contract", () => {
     }
   });
 
+  test("Athena onboarding has a native Runtime projection marker", () => {
+    const fills = readFileSync(join(ROOT, "harness", "athenacode", "onboarding.fills.ts"), "utf8");
+    const nativeOnboarding = readFileSync(join(ROOT, "dist-release", "athenacode", ".athena", "onboarding.md"), "utf8");
+
+    expect(fills).toContain("- **bun**: required for the authored hook adapter");
+    expect(nativeOnboarding).toContain("- **Runtime**: Framework commands run through `aidlc`");
+    expect(nativeOnboarding).not.toMatch(/^- \*\*Bun\*\*:/m);
+  });
+
   test("the source manifest and native entry surfaces exist without claiming UI verification", () => {
     const manifestPath = join(ROOT, "harness", "athenacode", "manifest.ts");
     const adapterPath = join(ROOT, "harness", "athenacode", "hooks", "aidlc-athenacode-adapter.ts");
@@ -204,6 +213,10 @@ describe("Athena Code authored harness contract", () => {
     expect(existsSync(adapterPath)).toBe(true);
     expect(existsSync(skillPath)).toBe(true);
     expect(existsSync(fillsPath)).toBe(true);
+
+    const onboardingFills = readFileSync(fillsPath, "utf8");
+    expect(onboardingFills).toContain("- **bun**: required for the authored hook adapter");
+    expect(onboardingFills).not.toContain("- **Bun**:");
 
     const manifest = readFileSync(manifestPath, "utf8");
     expect(manifest).toContain('name: "athenacode"');

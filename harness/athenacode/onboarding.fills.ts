@@ -11,7 +11,7 @@ const fills: OnboardingFills = {
 This project carries AI-DLC's project-local runtime in ".athena/". Start or continue work by invoking "/aidlc" and describing what you want to do. Use "/aidlc --doctor" to inspect the setup. Athena Code 1.0.15's hook and mode behavior has only been checked statically; IDE discovery, enforcement, and command UI loading remain unverified.
 `,
     prereq_bullets: `- **Uracle Athena Code 1.0.15**: the installed version used to check the hook payload contract.
-- **Bun**: required for the authored hook adapter and the project's AI-DLC CLI scripts.
+- **bun**: required for the authored hook adapter and the project's AI-DLC CLI scripts.
 - **Project setup**: run \`aidlc config --harness athenacode\` to project the runtime into \`.athena/\`.
 - **Hooks**: AI-DLC adds its registrations to \`.athena/hooks.json\` while preserving other registrations in that file. Hook mapping is configured for the measured tool calls, but IDE UI discovery and actual guard enforcement remain unverified; do not rely on hooks as a security boundary.`,
     prereq_bullets_tail: "",
