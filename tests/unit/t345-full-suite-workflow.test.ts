@@ -854,9 +854,9 @@ describe("t345 complete nightly coverage", () => {
     const oidcJobs = jobs.filter(([, job]) => job.permissions?.["id-token"] === "write").map(([name]) => name).sort();
     expect(oidcJobs).toEqual([...liveJobs].sort());
     expect(workflow.jobs.live_credentials.environment).toBe("ai-pr-review");
-    expect(workflow.jobs.live_credentials.outputs?.disabled_legs).toBe("${{ steps.select.outputs.disabled_legs }}");
+    expect(workflow.jobs.live_credentials.outputs?.disabled_legs).toBe(`\${{ steps.select.outputs.disabled_legs }}`);
     const selector = steps(workflow.jobs.live_credentials).find((step) => step.name === "Select hosted live coverage")!;
-    expect(selector.env?.ROLE_TO_ASSUME).toBe("${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}");
+    expect(selector.env?.ROLE_TO_ASSUME).toBe(`\${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}`);
     expect(selector.run).toContain('PURPOSE" = release ] && [ "$REPOSITORY" = dogsong-uracle/aidlc-workflows');
     expect(selector.run).toContain("mode=optional-skip");
     expect(selector.run).toContain("credential-free release contracts still run");
@@ -1168,7 +1168,7 @@ describe("t345 complete nightly coverage", () => {
       expect(check.name).toBe(checks[0].name);
       expect(check.if).toBe(checks[0].if);
       expect(check.env).toEqual(checks[0].env);
-      expect(check.run).toContain('if [ -z "${ROLE_TO_ASSUME:-}" ]; then');
+      expect(check.run).toContain(`if [ -z "\${ROLE_TO_ASSUME:-}" ]; then`);
       expect(check.run).toContain("exit 1");
     }
     const check = checks[0];
