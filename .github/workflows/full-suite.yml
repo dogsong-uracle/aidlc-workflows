@@ -170,6 +170,70 @@ jobs:
         with:
           name: full-suite-native-plan
           path: "${{ runner.temp }}/native-plan.json"
+  live_credentials:
+    name: "Linux / live-credentials"
+    needs: plan
+    if: needs.plan.outputs.purpose != 'full-verification'
+    runs-on: ubuntu-latest
+    environment: ai-pr-review
+    outputs:
+      mode: "${{ steps.select.outputs.mode }}"
+      live_linux_matrix: "${{ steps.select.outputs.live_linux_matrix }}"
+      live_macos_matrix: "${{ steps.select.outputs.live_macos_matrix }}"
+      live_windows_matrix: "${{ steps.select.outputs.live_windows_matrix }}"
+      live_linux_required: "${{ steps.select.outputs.live_linux_required }}"
+      live_macos_required: "${{ steps.select.outputs.live_macos_required }}"
+      live_windows_required: "${{ steps.select.outputs.live_windows_required }}"
+      disabled_legs: "${{ steps.select.outputs.disabled_legs }}"
+    steps:
+      - name: Select hosted live coverage
+        id: select
+        env:
+          ROLE_TO_ASSUME: "${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}"
+          PURPOSE: "${{ needs.plan.outputs.purpose }}"
+          REPOSITORY: "${{ github.repository }}"
+          LIVE_LINUX_MATRIX: "${{ needs.plan.outputs.live_linux_matrix }}"
+          LIVE_MACOS_MATRIX: "${{ needs.plan.outputs.live_macos_matrix }}"
+          LIVE_WINDOWS_MATRIX: "${{ needs.plan.outputs.live_windows_matrix }}"
+        run: |
+          set -euo pipefail
+          mode=available
+          if [ -z "${ROLE_TO_ASSUME:-}" ]; then
+            if [ "$PURPOSE" = release ] && [ "$REPOSITORY" = dogsong-uracle/aidlc-workflows ]; then
+              mode=optional-skip
+              echo "::notice::AWS-backed live coverage is skipped for the Athena Code fork because AWS_AI_PR_REVIEW_ROLE_ARN is not configured; credential-free release contracts still run."
+            else
+              mode=required
+            fi
+          fi
+          disabled=()
+          for kind in linux macos windows; do
+            case "$kind" in
+              linux) matrix_var=LIVE_LINUX_MATRIX ;;
+              macos) matrix_var=LIVE_MACOS_MATRIX ;;
+              windows) matrix_var=LIVE_WINDOWS_MATRIX ;;
+              *) echo "::error::Unknown live matrix kind"; exit 1 ;;
+            esac
+            matrix="${!matrix_var}"
+            if [ "$mode" = optional-skip ]; then
+              while IFS=$'\t' read -r family shard; do
+                [ -n "$family" ] && disabled+=("live_${kind}:${family}:${shard}")
+              done < <(jq -r '.include[] | select(.family != "release-contract") | [.family, .shard] | @tsv' <<<"$matrix")
+              matrix="$(jq -c '{include: [.include[] | select(.family == "release-contract")]}' <<<"$matrix")"
+            fi
+            printf 'live_%s_matrix=%s\n' "$kind" "$matrix" >> "$GITHUB_OUTPUT"
+            if jq -e '.include | length > 0' <<<"$matrix" >/dev/null; then
+              printf 'live_%s_required=true\n' "$kind" >> "$GITHUB_OUTPUT"
+            else
+              printf 'live_%s_required=false\n' "$kind" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          if [ "${#disabled[@]}" -eq 0 ]; then
+            disabled_json='[]'
+          else
+            disabled_json="$(printf '%s\n' "${disabled[@]}" | jq -R . | jq -sc .)"
+          fi
+          printf 'mode=%s\ndisabled_legs=%s\n' "$mode" "$disabled_json" >> "$GITHUB_OUTPUT"
   native_terminal:
     name: "${{ matrix.os }} / native-terminal ${{ matrix.backend }}"
     needs: plan
@@ -439,27 +503,27 @@ jobs:
             tmp/full-suite-production-guards/
           include-hidden-files: true
   # Closes #1306: lifecycle installers have no OIDC capability; live lanes consume
-  # only validated prepared artifacts. Every authorized full-suite run includes live jobs.
+  # only validated prepared artifacts. The fork selector records omitted AWS shards as failures.
   live_prepare_linux:
     name: "Linux / live-prepare"
-    needs: plan
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_linux_required == 'true'
+    needs: [plan, live_credentials]
+    if: "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.result == 'success' && needs.live_credentials.outputs.live_linux_required == 'true' }}"
     uses: ./.github/workflows/live-prepare.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
       runner: ubuntu-latest
   live_prepare_macos:
     name: "macOS / live-prepare"
-    needs: plan
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_macos_required == 'true'
+    needs: [plan, live_credentials]
+    if: "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.result == 'success' && needs.live_credentials.outputs.live_macos_required == 'true' }}"
     uses: ./.github/workflows/live-prepare.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
       runner: macos-15
   live_prepare_windows:
     name: "Windows / live-prepare"
-    needs: plan
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_windows_required == 'true'
+    needs: [plan, live_credentials]
+    if: "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.result == 'success' && needs.live_credentials.outputs.live_windows_required == 'true' }}"
     uses: ./.github/workflows/live-prepare.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
@@ -468,8 +532,8 @@ jobs:
   # runs up to two isolated files; macOS setup never holds Linux/Windows work.
   live_linux:
     name: "Linux / ${{ matrix.family }} ${{ matrix.shard }}"
-    needs: [plan, live_prepare_linux]
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_linux_required == 'true'
+    needs: [plan, live_credentials, live_prepare_linux]
+    if: needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.outputs.live_linux_required == 'true'
     environment: ai-pr-review
     permissions:
       contents: read
@@ -479,7 +543,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 4
-      matrix: ${{ fromJSON(needs.plan.outputs.live_linux_matrix) }}
+      matrix: ${{ fromJSON(needs.live_credentials.outputs.live_linux_matrix) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -631,8 +695,8 @@ jobs:
   # Same steps as live_linux; t345 keeps the two POSIX live jobs identical.
   live_macos:
     name: "macOS / ${{ matrix.family }} ${{ matrix.shard }}"
-    needs: [plan, live_prepare_macos]
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_macos_required == 'true'
+    needs: [plan, live_credentials, live_prepare_macos]
+    if: needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.outputs.live_macos_required == 'true'
     environment: ai-pr-review
     permissions:
       contents: read
@@ -642,7 +706,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 2
-      matrix: ${{ fromJSON(needs.plan.outputs.live_macos_matrix) }}
+      matrix: ${{ fromJSON(needs.live_credentials.outputs.live_macos_matrix) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -793,8 +857,8 @@ jobs:
           include-hidden-files: true
   live_windows:
     name: "Windows / ${{ matrix.family }} ${{ matrix.shard }}"
-    needs: [plan, live_prepare_windows]
-    if: needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_windows_required == 'true'
+    needs: [plan, live_credentials, live_prepare_windows]
+    if: needs.plan.outputs.purpose != 'full-verification' && needs.live_credentials.outputs.live_windows_required == 'true'
     runs-on: "${{ matrix.runner }}"
     environment: ai-pr-review
     permissions:
@@ -807,7 +871,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 3
-      matrix: ${{ fromJSON(needs.plan.outputs.live_windows_matrix) }}
+      matrix: ${{ fromJSON(needs.live_credentials.outputs.live_windows_matrix) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -973,7 +1037,7 @@ jobs:
   result:
     name: "Linux / result"
     if: "${{ always() }}"
-    needs: [plan, native_terminal, native_reconcile, deterministic, scope_runs, production_guards, live_prepare_linux, live_prepare_macos, live_prepare_windows, live_linux, live_macos, live_windows, release_contract_windows]
+    needs: [plan, live_credentials, native_terminal, native_reconcile, deterministic, scope_runs, production_guards, live_prepare_linux, live_prepare_macos, live_prepare_windows, live_linux, live_macos, live_windows, release_contract_windows]
     runs-on: ubuntu-latest
     steps:
       - name: "Reject unauthorized source without executing repository code"
@@ -1002,6 +1066,8 @@ jobs:
           FULL_SUITE_PURPOSE: "${{ needs.plan.outputs.purpose }}"
           FULL_SUITE_VERIFICATION_FAMILY: "${{ needs.plan.outputs.verification_family }}"
           FULL_SUITE_VERIFICATION_TEST: "${{ needs.plan.outputs.verification_test }}"
+          FULL_SUITE_LIVE_CREDENTIALS_MODE: "${{ needs.live_credentials.outputs.mode || 'required' }}"
+          FULL_SUITE_DISABLED_LIVE_LEGS: "${{ needs.live_credentials.outputs.disabled_legs || '[]' }}"
         run: |
           bun scripts/ci-full-suite-result.ts "$RUNNER_TEMP/full-suite-result.json"
       - if: "${{ always() }}"

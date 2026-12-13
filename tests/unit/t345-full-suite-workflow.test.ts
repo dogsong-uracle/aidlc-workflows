@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { classifyLiveFiles, discoverLiveFiles, FAMILIES, LIVE_MATRICES, liveFilter, liveShardCount, liveMatrix, liveRunnerArgs, liveRunnerCommand, liveRunnerEnvironment, PLATFORM_ONLY, selectedLiveFiles, VERIFICATION_FAMILIES, type LiveFamily, type LiveMatrixKind, type VerificationFamily } from "../../scripts/ci-live-filter.ts";
-import { FULL_SUITE_COVERAGE_POLICY, FULL_SUITE_JOBS, RELEASE_OMITTED_JOBS, FULL_VERIFICATION_OMITTED_JOBS, LIVE_VERIFICATION_OMITTED_JOBS, fullSuiteResult, type SuiteNeeds, type SuitePurpose } from "../../scripts/ci-full-suite-result.ts";
+import { classifyFullSuiteArtifact, FULL_SUITE_COVERAGE_POLICY, FULL_SUITE_JOBS, isSuccessfulAthenaForkPartial, RELEASE_OMITTED_JOBS, FULL_VERIFICATION_OMITTED_JOBS, LIVE_VERIFICATION_OMITTED_JOBS, fullSuiteResult, type SuiteNeeds, type SuitePurpose } from "../../scripts/ci-full-suite-result.ts";
 import { CI_BEDROCK_MODELS } from "../../scripts/ci-credential-broker.ts";
 import { macosNamedUnitFiles, macosUnitSelection, selectionOutput } from "../../scripts/ci-macos-unit-selection.ts";
 import { brokerChildEnvironment } from "../../scripts/ci-start-credential-broker.ts";
@@ -110,7 +110,8 @@ function matrixOf(job: Job): Matrix {
   const matrix = job.strategy?.matrix;
   if (typeof matrix !== "string") return matrix ?? {};
   for (const kind of liveKinds) {
-    if (matrix === `\${{ fromJSON(needs.plan.outputs.live_${kind}_matrix) }}`) {
+    if (matrix === `\${{ fromJSON(needs.plan.outputs.live_${kind}_matrix) }}` ||
+      matrix === `\${{ fromJSON(needs.live_credentials.outputs.live_${kind}_matrix) }}`) {
       return { include: liveMatrix(kind).include.map((row) => ({ ...row })) };
     }
   }
@@ -848,32 +849,75 @@ describe("t345 complete nightly coverage", () => {
     }
   });
 
-  test("release and live-verification runs always prepare and execute isolated hosted live jobs", () => {
+  test("release live coverage is selected from environment credentials; explicit verification keeps missing-secret failures", () => {
     const jobs = Object.entries(workflow.jobs);
     const oidcJobs = jobs.filter(([, job]) => job.permissions?.["id-token"] === "write").map(([name]) => name).sort();
     expect(oidcJobs).toEqual([...liveJobs].sort());
-    for (const name of [...prepareJobs, ...oidcJobs]) {
+    expect(workflow.jobs.live_credentials.environment).toBe("ai-pr-review");
+    expect(workflow.jobs.live_credentials.outputs?.disabled_legs).toBe("${{ steps.select.outputs.disabled_legs }}");
+    const selector = steps(workflow.jobs.live_credentials).find((step) => step.name === "Select hosted live coverage")!;
+    expect(selector.env?.ROLE_TO_ASSUME).toBe("${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}");
+    expect(selector.run).toContain('PURPOSE" = release ] && [ "$REPOSITORY" = dogsong-uracle/aidlc-workflows');
+    expect(selector.run).toContain("mode=optional-skip");
+    expect(selector.run).toContain("credential-free release contracts still run");
+    const runSelector = (role: string, purpose: string, repository: string) => {
+      const root = mkdtempSync(join(tmpdir(), "t345-live-credentials-"));
+      try {
+        const output = join(root, "output");
+        writeFileSync(output, "");
+        const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", selector.run!], {
+          cwd: REPO_ROOT, encoding: "utf8", timeout: NATIVE_STARTUP_TIMEOUT_MS,
+          env: {
+            ...process.env, GITHUB_OUTPUT: output, ROLE_TO_ASSUME: role, PURPOSE: purpose, REPOSITORY: repository,
+            LIVE_LINUX_MATRIX: JSON.stringify(liveMatrix("linux")),
+            LIVE_MACOS_MATRIX: JSON.stringify(liveMatrix("macos")),
+            LIVE_WINDOWS_MATRIX: JSON.stringify(liveMatrix("windows")),
+          },
+        });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        return outputEntries(readFileSync(output, "utf8"));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const fork = runSelector("", "release", "dogsong-uracle/aidlc-workflows");
+    expect(fork.mode).toBe("optional-skip");
+    expect(JSON.parse(fork.live_linux_matrix).include.map((row: { family: string }) => row.family)).toEqual(["release-contract"]);
+    expect(JSON.parse(fork.live_macos_matrix).include.map((row: { family: string }) => row.family)).toEqual(["release-contract"]);
+    expect(JSON.parse(fork.live_windows_matrix).include).toEqual([]);
+    expect(JSON.parse(fork.disabled_legs).length).toBeGreaterThan(0);
+    for (const [role, purpose, repository, expectedMode] of [
+      ["", "release", "awslabs/aidlc-workflows", "required"],
+      ["", "live-verification", "dogsong-uracle/aidlc-workflows", "required"],
+      ["arn:fixture", "release", "dogsong-uracle/aidlc-workflows", "available"],
+    ] as const) {
+      const required = runSelector(role, purpose, repository);
+      expect(required.mode).toBe(expectedMode);
+      expect(JSON.parse(required.live_linux_matrix).include.length).toBeGreaterThan(0);
+    }
+    for (const name of ["live_credentials", ...prepareJobs, ...oidcJobs]) {
       const needs = workflow.jobs[name].needs;
       expect(Array.isArray(needs) ? needs : [needs]).toContain("plan");
     }
     for (const kind of liveKinds) {
-      expect(workflow.jobs[`live_prepare_${kind}`].if)
-        .toBe(`needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_${kind}_required == 'true'`);
+      expect(workflow.jobs[`live_prepare_${kind}`].needs).toContain("live_credentials");
+      expect(workflow.jobs[`live_prepare_${kind}`].if).toContain(`needs.live_credentials.outputs.live_${kind}_required == 'true'`);
       expect(workflow.jobs[`live_prepare_${kind}`].uses).toBe("./.github/workflows/live-prepare.yml");
-    }
-    for (const kind of liveKinds) {
-      expect(workflow.jobs[`live_${kind}`].if)
-        .toBe(`needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_${kind}_required == 'true'`);
-      expect(liveMatrix(kind).include.length).toBeGreaterThan(0);
+      expect(workflow.jobs[`live_${kind}`].needs).toContain("live_credentials");
+      expect(workflow.jobs[`live_${kind}`].if).toContain(`needs.live_credentials.outputs.live_${kind}_required == 'true'`);
+      expect(typeof workflow.jobs[`live_${kind}`].strategy?.matrix).toBe("string");
     }
     expect(workflow.jobs.live_hosted).toBeUndefined();
+    expect(workflow.jobs.result.needs).toContain("live_credentials");
+    expect(steps(workflow.jobs.result).find((step) => step.name === "Require every declared leg")?.env?.FULL_SUITE_DISABLED_LIVE_LEGS)
+      .toBe(`\${{ needs.live_credentials.outputs.disabled_legs || '[]' }}`);
     expect(preparation.permissions).toEqual({ contents: "read" });
     expect(preparation.jobs.prepare.environment).toBeUndefined();
     expect(workflow.on.workflow_call.secrets).toBeUndefined();
     for (const name of oidcJobs) {
       const job = workflow.jobs[name];
       expect(job.environment).toBe("ai-pr-review");
-      expect(job.needs).toEqual(["plan", name.replace("live_", "live_prepare_")]);
+      expect(job.needs).toEqual(["plan", "live_credentials", name.replace("live_", "live_prepare_")]);
       const download = steps(job).findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
       const prepare = steps(job).findIndex((step) => step.name === "Prepare separate-user live runtime");
       expect(download).toBeGreaterThanOrEqual(0);
@@ -1110,7 +1154,7 @@ describe("t345 complete nightly coverage", () => {
     }
   });
 
-  test("each credentialed live job stops at once, without echoing it, when the role secret is empty", () => {
+  test("each active credentialed live job stops at once, without echoing it, when the role secret is empty", () => {
     const oidcJobs = Object.entries(workflow.jobs).filter(([, job]) => job.permissions?.["id-token"] === "write");
     expect(oidcJobs.length).toBeGreaterThan(0);
     const checks = oidcJobs.map(([name, job]) => {
@@ -1120,7 +1164,13 @@ describe("t345 complete nightly coverage", () => {
       expect(all[index + 1]?.name, name).toBe("Assume nightly Bedrock role");
       return all[index];
     });
-    for (const check of checks) expect(check).toEqual(checks[0]);
+    for (const check of checks) {
+      expect(check.name).toBe(checks[0].name);
+      expect(check.if).toBe(checks[0].if);
+      expect(check.env).toEqual(checks[0].env);
+      expect(check.run).toContain('if [ -z "${ROLE_TO_ASSUME:-}" ]; then');
+      expect(check.run).toContain("exit 1");
+    }
     const check = checks[0];
     expect(check.if).toBe("matrix.family != 'release-contract'");
     expect(check.shell).toBe("bash");
@@ -1653,10 +1703,10 @@ describe("t345 complete nightly coverage", () => {
     for (const kind of liveKinds) {
       const prepare = workflow.jobs[`live_prepare_${kind}`];
       expect(prepare.uses).toBe("./.github/workflows/live-prepare.yml");
-      expect(prepare.needs).toBe("plan");
+      expect(prepare.needs).toEqual(["plan", "live_credentials"]);
       expect(prepare.with?.runner).toBe(liveMatrix(kind).include[0].runner);
       expect(prepare.with?.ref).toBe(`\${{ needs.plan.outputs.sha }}`);
-      expect(workflow.jobs[`live_${kind}`].needs).toEqual(["plan", `live_prepare_${kind}`]);
+      expect(workflow.jobs[`live_${kind}`].needs).toEqual(["plan", "live_credentials", `live_prepare_${kind}`]);
     }
     for (const [key, value] of Object.entries(preparation.env)) {
       if (key.endsWith("_VERSION")) expect(workflow.env[key], key).toBe(value);
@@ -1667,7 +1717,8 @@ describe("t345 complete nightly coverage", () => {
       expect(discovery.run).toContain('--family "$VERIFICATION_FAMILY"');
       expect(discovery.run).toContain('--test "$VERIFICATION_TEST"');
       expect(workflow.jobs.plan.outputs?.[`live_${kind}_matrix`]).toBe(`\${{ steps.live_matrix.outputs.${kind} }}`);
-      expect(job.strategy?.matrix).toBe(`\${{ fromJSON(needs.plan.outputs.live_${kind}_matrix) }}`);
+      expect(workflow.jobs.live_credentials.outputs?.[`live_${kind}_matrix`]).toBe(`\${{ steps.select.outputs.live_${kind}_matrix }}`);
+      expect(job.strategy?.matrix).toBe(`\${{ fromJSON(needs.live_credentials.outputs.live_${kind}_matrix) }}`);
       // Per-OS caps: the scarcer macOS queue cannot hold slots Linux legs could use.
       expect(job.strategy?.["max-parallel"]).toBe({ linux: 4, macos: 2, windows: 3 }[kind]);
       expect(job.strategy?.["fail-fast"]).toBe(false);
@@ -1957,14 +2008,12 @@ describe("t345 complete nightly coverage", () => {
       const only = job === "scope_runs" ? "release" : (RELEASE_OMITTED_JOBS as readonly string[]).includes(job) ? "full-verification" : null;
       expect(workflow.jobs[job].if, job).toContain(only ? `needs.plan.outputs.purpose == '${only}'` : "needs.plan.outputs.purpose != 'live-verification'");
     }
+    expect(workflow.jobs.live_credentials.if).toBe("needs.plan.outputs.purpose != 'full-verification'");
     for (const kind of liveKinds) {
-      expect(workflow.jobs[`live_prepare_${kind}`].if)
-        .toBe(`needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_${kind}_required == 'true'`);
+      expect(workflow.jobs[`live_prepare_${kind}`].if).toContain(`needs.live_credentials.outputs.live_${kind}_required == 'true'`);
       expect(workflow.jobs[`live_prepare_${kind}`].uses).toBe("./.github/workflows/live-prepare.yml");
-    }
-    for (const kind of liveKinds) {
-      expect(workflow.jobs[`live_${kind}`].if)
-        .toBe(`needs.plan.outputs.purpose != 'full-verification' && needs.plan.outputs.live_${kind}_required == 'true'`);
+      expect(workflow.jobs[`live_${kind}`].if).toContain(`needs.live_credentials.outputs.live_${kind}_required == 'true'`);
+      expect(workflow.jobs[`live_${kind}`].strategy?.matrix).toBe(`\${{ fromJSON(needs.live_credentials.outputs.live_${kind}_matrix) }}`);
       expect(workflow.jobs.plan.outputs?.[`live_${kind}_required`]).toBe(`\${{ steps.live_matrix.outputs.${kind}_required }}`);
     }
     expect(workflow.jobs.live_prepare).toBeUndefined();
@@ -1990,7 +2039,11 @@ describe("t345 complete nightly coverage", () => {
       };
       const evaluate = (value: string): unknown => new Function("needs", "steps", "always",
         `return (${value.match(/^\$\{\{([\s\S]+)\}\}$/)?.[1] ?? value});`)(
-        { plan: { result: "success", outputs } }, { source: { outputs } }, () => true,
+        {
+          plan: { result: "success", outputs },
+          live_credentials: { result: purpose === "full-verification" ? "skipped" : "success", outputs: { live_linux_required: "true", live_macos_required: "true", live_windows_required: "true" } },
+        },
+        { source: { outputs }, select: { outputs: {} } }, () => true,
       );
       expect(evaluate(steps(workflow.jobs.result).at(-1)?.with?.name as string), purpose).toBe(artifact);
       for (const job of FULL_SUITE_JOBS.filter((name) => name !== "plan")) {
@@ -2364,6 +2417,45 @@ describe("t345 complete nightly coverage", () => {
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("fork live coverage can be skipped for execution but cannot pass or qualify as complete", () => {
+    const disabled = (Object.keys(LIVE_MATRICES) as LiveMatrixKind[]).flatMap((kind) =>
+      liveMatrix(kind).include.filter((row) => row.family !== "release-contract")
+        .map((row) => `live_${kind}:${row.family}:${row.shard}`)).sort();
+    const needs: SuiteNeeds = { plan: { result: "success" }, ...allSuccess(), live_credentials: { result: "success" }, live_windows: { result: "skipped" }, live_prepare_windows: { result: "skipped" } };
+    const result = fullSuiteResult(needs, identity, "release", "all", "", "optional-skip", disabled, "dogsong-uracle/aidlc-workflows");
+    const accepted = { ...result, executionStatus: "partial-accepted" as const };
+    const previousRepository = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = "dogsong-uracle/aidlc-workflows";
+    try {
+      expect(result).toMatchObject({ passed: false, complete: false, disabledLegs: disabled });
+      expect(isSuccessfulAthenaForkPartial(accepted, needs, "dogsong-uracle/aidlc-workflows", identity.sha, identity.runId, identity.runAttempt)).toBe(true);
+      expect(classifyFullSuiteArtifact(accepted, "dogsong-uracle/aidlc-workflows", identity.sha, identity.runId, identity.runAttempt)).toBe("partial");
+      const invalids = [
+        { needs: { ...needs, live_linux: { result: "failure" } } },
+        { needs: { ...needs, live_prepare_linux: { result: "cancelled" } } },
+        { needs: { ...needs, native_reconcile: { result: "skipped" } } },
+        { needs: { ...needs, unexpected: { result: "success" } } },
+        { result: { ...accepted, sha: "b".repeat(40) } },
+        { result: { ...accepted, runId: "999" } },
+        { result: { ...accepted, runAttempt: "99" } },
+        { result: { ...accepted, disabledLegs: accepted.disabledLegs.slice(1) } },
+        { result: { ...accepted, disabledLegs: [...accepted.disabledLegs, "live_linux:unknown:1/1"] } },
+        { result: { ...accepted, executionStatus: "failure" as const } },
+      ];
+      for (const invalid of invalids) {
+        expect(isSuccessfulAthenaForkPartial(invalid.result ?? accepted, (invalid.needs ?? needs) as SuiteNeeds,
+          "dogsong-uracle/aidlc-workflows", identity.sha, identity.runId, identity.runAttempt)).toBe(false);
+      }
+      expect(isSuccessfulAthenaForkPartial(accepted, needs, "awslabs/aidlc-workflows", identity.sha, identity.runId, identity.runAttempt)).toBe(false);
+      expect(classifyFullSuiteArtifact({ ...accepted, legs: undefined }, "dogsong-uracle/aidlc-workflows", identity.sha, identity.runId, identity.runAttempt)).toBe("failure");
+    } finally {
+      if (previousRepository === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = previousRepository;
+    }
+    expect(fullSuiteResult(needs, identity, "release", "all", "", "optional-skip", [], "dogsong-uracle/aidlc-workflows").passed).toBe(false);
+    expect(fullSuiteResult(needs, identity, "release", "all", "", "required", disabled, "dogsong-uracle/aidlc-workflows").passed).toBe(false);
+  });
+
   test("skipped live lanes block readiness even when every other job passes", () => {
     const needs: SuiteNeeds = { ...allSuccess(), live_prepare_linux: { result: "skipped" } };
     for (const job of liveJobs) needs[job] = { result: "skipped" };
@@ -2402,6 +2494,7 @@ describe("t345 complete nightly coverage", () => {
         .toMatchObject({ passed: false, complete: false });
       expect(fullSuiteResult(allSuccess(), { ...identity, sha: "main" }, purpose)).toMatchObject({ passed: false, complete: false });
       expect(fullSuiteResult(verificationNeeds(), identity, purpose)).toMatchObject({ passed: false, omittedLegs: [...RELEASE_OMITTED_JOBS], disabledLegs: [] });
+      expect(fullSuiteResult(allSuccess(), identity, purpose, "all", "", "optional-skip")).toMatchObject({ passed: false, complete: false });
     });
   }
 
@@ -2431,7 +2524,14 @@ describe("t345 complete nightly coverage", () => {
     const oidcJobs = Object.entries(workflow.jobs).filter(([, job]) => job.permissions?.["id-token"] === "write").map(([name]) => name);
     expect(oidcJobs.length).toBeGreaterThan(0);
     const outputs = { purpose: "full-verification", verification_family: "all", verification_test: "", live_linux_required: "true", live_macos_required: "true", live_windows_required: "true" };
-    const evaluate = (value: string): unknown => new Function("needs", `return (${value});`)({ plan: { result: "success", outputs } });
+    const evaluate = (value: string): unknown => {
+      const expression = value.match(/^\$\{\{([\s\S]+)\}\}$/)?.[1] ?? value;
+      const run = new Function("needs", "always", `return (${expression});`);
+      return run({
+        plan: { result: "success", outputs },
+        live_credentials: { outputs: { live_linux_required: "true", live_macos_required: "true", live_windows_required: "true" } },
+      }, () => true);
+    };
     for (const name of [...oidcJobs, ...prepareJobs]) {
       expect(evaluate(workflow.jobs[name].if ?? "true"), name).toBe(false);
       expect((FULL_VERIFICATION_OMITTED_JOBS as readonly string[]).includes(name), name).toBe(true);
@@ -2535,7 +2635,7 @@ describe("t345 complete nightly coverage", () => {
       for (const job of liveJobs) needs[job] = { result: "skipped" };
       const env = {
         ...process.env, FULL_SUITE_PURPOSE: "release", FULL_SUITE_VERIFICATION_FAMILY: "all",
-        FULL_SUITE_VERIFICATION_TEST: "",
+        FULL_SUITE_VERIFICATION_TEST: "", FULL_SUITE_LIVE_CREDENTIALS_MODE: "available", FULL_SUITE_DISABLED_LIVE_LEGS: "[]",
         FULL_SUITE_NEEDS: JSON.stringify(needs), FULL_SUITE_SHA: identity.sha,
       };
       const output = join(root, "result.json");
@@ -2554,8 +2654,20 @@ describe("t345 complete nightly coverage", () => {
       expect(missing.status).toBe(1);
       expect(missing.stderr).toContain("native_reconcile=missing");
       expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ passed: false, complete: false, excluded: excludedFamilies });
+      const partialNeeds: SuiteNeeds = { ...allSuccess(), live_linux: { result: "success" }, live_macos: { result: "success" }, live_windows: { result: "skipped" }, live_prepare_windows: { result: "skipped" } };
+      const expectedDisabled = (Object.keys(LIVE_MATRICES) as LiveMatrixKind[]).flatMap((kind) =>
+        liveMatrix(kind).include.filter((row) => row.family !== "release-contract")
+          .map((row) => `live_${kind}:${row.family}:${row.shard}`)).sort();
+      const partial = spawnSync(process.execPath, [script, output], {
+        encoding: "utf8", timeout: NATIVE_STARTUP_TIMEOUT_MS,
+        env: { ...env, GITHUB_REPOSITORY: "dogsong-uracle/aidlc-workflows", GITHUB_RUN_ID: identity.runId, GITHUB_RUN_ATTEMPT: identity.runAttempt,
+          FULL_SUITE_NEEDS: JSON.stringify(partialNeeds), FULL_SUITE_LIVE_CREDENTIALS_MODE: "optional-skip", FULL_SUITE_DISABLED_LIVE_LEGS: JSON.stringify(expectedDisabled) },
+      });
+      expect(partial.status, partial.stderr).toBe(0);
+      expect(partial.stderr).toContain("Partial Full Suite");
+      expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ executionStatus: "partial-accepted", passed: false, complete: false, disabledLegs: expectedDisabled });
       const success = spawnSync(process.execPath, [script, output], {
-        encoding: "utf8", timeout: NATIVE_STARTUP_TIMEOUT_MS, env: { ...env, FULL_SUITE_NEEDS: JSON.stringify(allSuccess()) },
+        encoding: "utf8", timeout: NATIVE_STARTUP_TIMEOUT_MS, env: { ...env, FULL_SUITE_NEEDS: JSON.stringify(allSuccess()), FULL_SUITE_LIVE_CREDENTIALS_MODE: "available", FULL_SUITE_DISABLED_LIVE_LEGS: "[]" },
       });
       expect(success.status, success.stderr).toBe(0);
       expect(success.stderr).toContain(`::warning::Full suite excluded families: ${excludedFamilies.join(", ")}`);
@@ -2612,9 +2724,9 @@ describe("t345 complete nightly coverage", () => {
     try {
       const success = run();
       expect(success.status, success.stdout + success.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
+      expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({
         ...identity, purpose: "full-verification", verificationFamily: "all",
-        coveragePolicy: FULL_SUITE_COVERAGE_POLICY, passed: true, complete: false,
+        coveragePolicy: FULL_SUITE_COVERAGE_POLICY, executionStatus: "success", liveCredentialsMode: "available", passed: true, complete: false,
         omittedLegs: [...FULL_VERIFICATION_OMITTED_JOBS], disabledLegs: [], excluded: excludedFamilies,
         legs: Object.fromEntries(FULL_SUITE_JOBS.map((job) => [
           job, (FULL_VERIFICATION_OMITTED_JOBS as readonly string[]).includes(job) ? "skipped" : "success",

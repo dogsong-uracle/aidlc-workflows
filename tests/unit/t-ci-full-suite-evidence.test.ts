@@ -74,6 +74,15 @@ describe("t-ci-full-suite-evidence optional result inspection", () => {
       .toEqual(["future=skipped"]);
   });
 
+  test("disabled AWS live coverage can never qualify as complete release evidence", () => {
+    const result = fullSuiteResult(needs({
+      live_linux: "skipped", live_macos: "skipped", live_windows: "skipped",
+      live_prepare_linux: "skipped", live_prepare_macos: "skipped", live_prepare_windows: "skipped",
+    }), { sha: SHA, runId: "41", runAttempt: "1" }, "release", "all", "", "optional-skip", ["live_linux:claude-sdk:1/1"]);
+    expect(result).toMatchObject({ passed: false, complete: false, disabledLegs: ["live_linux:claude-sdk:1/1"] });
+    expect(evidenceProblems(result, SHA, "41").length).toBeGreaterThan(0);
+  });
+
   test("reducer results that are not ordinary passing release evidence never qualify", () => {
     const identity = { sha: SHA, runId: "41", runAttempt: "1" };
     const live = needs(Object.fromEntries(LIVE_VERIFICATION_OMITTED_JOBS.map((job) => [job, "skipped"])));

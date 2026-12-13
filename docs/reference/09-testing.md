@@ -875,11 +875,17 @@ Windows, PR CI and the nightly Full Suite run every file. `t345` pins this.
 `main` is not production: PR CI and the merge queue remain the fast gates listed
 above, while required hosted live tiers run in
 `full-suite.yml`. `preview-release.yml` dispatches it every night as a separate
-run for the preview source SHA. Its failures remain visible in that run and in
-the preview notes, without failing the preview workflow. Once contract checks
-pass, preview native smoke, builds and artifact validation run in parallel with
-Full Suite. Publication waits for both the validated artifacts and the completed
-test report, so the preview's release notes retain any Full Suite or upgrade warning.
+run for the preview source SHA. Ordinary release failures remain failed in the
+Full Suite artifact and do not block preview publication. On the Athena Code fork,
+only the exact planned AWS-backed shard omissions, together with the two
+credential-dependent Windows skips and otherwise successful declared jobs, may
+make the Actions run green; the artifact remains `passed: false` and
+`complete: false`, and is not release evidence. The preview downloads that
+artifact and reports partial coverage separately from the child run conclusion.
+Partial coverage is reported as incomplete and retained in preview notes without
+failing the preview workflow. Once contract checks pass, preview native smoke,
+builds and artifact validation run in parallel with Full Suite. Publication waits
+for both the validated artifacts and the completed evidence-aware test report.
 An unchanged source still runs contract checks and Full Suite while skipping
 the build and publication.
 
@@ -1850,12 +1856,14 @@ dependencies such as `@rpath/libnode` and is not supported.
 Windows CLI installation stays inside its isolated user.
 This closes [#1306](https://github.com/awslabs/aidlc-workflows/issues/1306): installers
 never run with OIDC in scope, and credentialed lanes only validate and unpack
-prepared bytes. Every authorized Full Suite run executes preparation and hosted
-live jobs using the existing `ai-pr-review` environment. There is no separate
-live opt-in switch in this release workflow. Missing
-prerequisites, skipped jobs, or failed tests fail an ordinary Full Suite run.
-They do not block preview publication: the preview still builds, its notes end
-with a Full Suite failure report, and only the separate Full Suite run stays red.
+prepared bytes. The Full Suite selects live coverage from the existing
+`ai-pr-review` environment. On the canonical `awslabs/aidlc-workflows` repository,
+and for every explicit live-verification run, the AWS role remains required.
+On a fork's ordinary release-purpose run only, a missing role omits AWS-backed
+shards while credential-free release-contract and other checks continue. The
+result records each omitted shard in `disabledLegs`, remains failed and
+incomplete, and cannot qualify as release evidence. Preview publication may
+continue, but its report and notes identify the skipped coverage.
 Stable promotion preserves those results and warnings on the preview's page,
 keeps the warning lines in its promotion record, and the stable page links
 that preview; it does not repeat the suite or claim that a previous failure
@@ -2036,18 +2044,17 @@ stamp directories and JUnit), `full-suite-native-result`,
 `full-suite-live-verification-result` for `"live-verification"`, and
 `full-suite-verification-result` for `"full-verification"`. The final JSON records `sha`, `runId`,
 `runAttempt`, `purpose`, `verificationFamily`, `coveragePolicy`, `passed`, `complete`, every job's result in `legs`,
-`disabledLegs: []`, `omittedLegs`, and live families declared with `hosting: "excluded"` in the
-sorted `excluded` list. For `purpose: "release"` under `required-hosted-live-shards-v3`, `passed` requires a 40-hex commit ID, exactly `deterministic` and
-`production_guards` omitted and skipped, and every other declared job, `scope_runs` included, successful.
-Missing, failed, cancelled or unexpectedly skipped required jobs fail. `disabledLegs` is retained so the Full Suite result policy can reject
-historical disabled-live reports. `complete` additionally requires
+`disabledLegs`, `omittedLegs`, and live families declared with `hosting: "excluded"` in the
+sorted `excluded` list. For `purpose: "release"` under `required-hosted-live-shards-v4`, `passed` requires a 40-hex commit ID, exactly `deterministic` and
+`production_guards` omitted and skipped, no disabled live shards, and every other declared job, `scope_runs` included, successful.
+Missing, failed, cancelled or unexpectedly skipped required jobs fail. A non-empty `disabledLegs` list always fails the result and preserves the exact skipped live shards in evidence. `complete` additionally requires
 no excluded families; it remains false with the documented Kiro and Cursor
 exclusions and is not the preview-publication predicate. Those exclusions warn
 without failing the suite; disabled required jobs fail it.
 The optional inspector, `scripts/ci-full-suite-evidence.ts check`, accepts a result only
 when `sha` is the requested commit, `runId` is the run it came from, `purpose` is
 `"release"`, `verificationFamily` is `"all"`, `coveragePolicy` is
-`required-hosted-live-shards-v3`, `passed` is true, `disabledLegs` is empty, and
+`required-hosted-live-shards-v4`, `passed` is true, `disabledLegs` is empty, and
 `omittedLegs` is exactly the two deterministic/production-guard job IDs. Those jobs
 must be skipped; all other declared jobs and extra legs must have succeeded.
 It does not require `complete`, so the documented exclusions only warn. Promotion
@@ -2117,16 +2124,19 @@ Nothing in the workflows reads those manual results: the maintainer reviews them
 in step 2 of [Promote a preview to production](../../DEVELOPERS.md#4-promote-a-preview-to-production).
 A fix ships in another preview before it is selected for promotion.
 
-The live jobs use the existing `ai-pr-review` environment and role. Verify these
+The live jobs use the existing `ai-pr-review` environment and role. On the
+canonical repository and in explicit live-verification runs, verify these
 prerequisites before running Full Suite:
 
 - Environment `ai-pr-review` supplies secret `AWS_AI_PR_REVIEW_ROLE_ARN`.
-  `live_linux`, `live_macos` and `live_windows` select that environment; the secret is
-  resolved inside those jobs. A workflow that calls `full-suite.yml` must pass
-  `secrets: inherit`: without it the secret resolved empty in called runs, and
-  every live job failed at "Assume nightly Bedrock role". Each live job now
-  checks the secret first and fails at once with a message naming
-  `secrets: inherit`.
+  `live_credentials` reads it without printing the value and selects the live
+  matrices. The canonical repository and explicit live-verification runs keep
+  AWS-backed shards required; an absent secret fails those active shards.
+  On forks, an ordinary release-purpose run without the secret omits only the
+  AWS-backed shard rows. The run still reports a failed, incomplete suite and
+  lists the omitted rows in `disabledLegs`; it is not release evidence. The
+  credential-free `release-contract` checks still run. A reusable workflow
+  caller must pass `secrets: inherit` when the role is intended to be available.
   No Kiro/Cursor API-key workflow secret or hosted vendor-key leg is supported.
   The AWS role's OIDC trust must be scoped to
   this repository's `environment:ai-pr-review` subject. Each assumption requests
@@ -2142,6 +2152,8 @@ prerequisites before running Full Suite:
 
 Missing environment access, role trust, model permissions, or required live
 substrates fails readiness; the workflow does not create a new environment or role.
+Forks without the role may still run the credential-free portion, but skipped
+AWS-backed coverage remains a failure and cannot be promoted as a passing suite.
 
 Claude Code, Copilot CLI and opencode npm versions are pinned in the workflow; update those
 pins deliberately after verifying the registry and compatibility. CLI/authentication preflights fail

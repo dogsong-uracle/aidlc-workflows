@@ -23,14 +23,19 @@ export const MAX_REPORT = 30_000;
 export const RELEASE_BODY_LIMIT = 125_000;
 export const FAILED_SUITE_WARNING =
   "> **Warning:** Full Suite failed for this source. A Full Suite failure report ends these notes.\n\n";
+export const PARTIAL_SUITE_WARNING =
+  "> **Warning:** Full Suite coverage is partial for this source. The report identifies the coverage that did not run.\n\n";
 export const FAILED_SUITE_POINTER =
   "> **Warning:** Full Suite failed for this source. The preview run has the failure report.\n\n";
+export const PARTIAL_SUITE_POINTER =
+  "> **Warning:** Full Suite coverage is partial for this source. The preview run has the coverage report.\n\n";
 export const FAILED_UPDATE_WARNING =
   "> **Warning:** Updating from the last release to this preview failed in its checks. Stay on your release or wait for the next preview.\n\n";
 const TRUNCATED_NOTES = "\n- ...report truncated; the run summary has the full report.\n";
 
 export interface PreviewFailures {
   suite: boolean;
+  partial?: boolean;
   /** The preview run, when the update from the last release failed in it. */
   updateRunUrl?: string;
 }
@@ -232,6 +237,8 @@ export function renderReport(options: {
   legs: Record<string, string> | undefined;
   /** Legs this run's purpose skips by design; they are not failures. */
   omittedLegs?: readonly string[];
+  /** AWS-backed coverage deliberately not scheduled because the fork has no role secret. */
+  disabledLegs?: readonly string[];
   runs: RunFailures[];
   jobs: FailedJob[] | undefined;
   /** The answers corpus's summaries; the section is left out when absent. */
@@ -241,11 +248,18 @@ export function renderReport(options: {
   const run = link(`run ${options.runId}`, options.runUrl);
   const lines = ["## Nightly test report", ""];
   const answers = options.answers === undefined ? "" : `\n${answersSection(options.answers)}`;
-  if (options.fullSuiteResult === "success") {
+  if (options.fullSuiteResult === "success" && !(options.disabledLegs?.length)) {
     lines.push(`Full Suite **passed** for ${source} in ${run}.`);
     return `${lines.join("\n")}\n${answers}`;
   }
-  lines.push(`Full Suite **failed** for ${source} in ${run}. The preview build does not wait for these tests.`, "");
+  if (options.fullSuiteResult === "partial") {
+    lines.push(`Full Suite **partial** for ${source} in ${run}; the preview build does not wait for the missing coverage.`, "");
+  } else {
+    lines.push(`Full Suite **failed** for ${source} in ${run}. The preview build does not wait for these tests.`, "");
+  }
+  if (options.disabledLegs?.length) {
+    lines.push(`AWS-backed coverage was skipped because the fork has no configured role: ${options.disabledLegs.map(code).join(", ")}.`);
+  }
   const legs = unmetLegs(options.legs ?? {}, options.omittedLegs ?? []);
   lines.push(options.legs
     ? `Failed legs: ${legs.map(([job, status]) => `${code(job)} (${status})`).join(", ") || "none recorded"}.`
@@ -320,11 +334,13 @@ export function stagePreviewNotes(
   failed: PreviewFailures = { suite: true },
 ): string {
   const update = failed.updateRunUrl === undefined ? "" : FAILED_UPDATE_WARNING;
+  const suiteWarning = failed.partial ? PARTIAL_SUITE_WARNING : FAILED_SUITE_WARNING;
+  const suitePointer = failed.partial ? PARTIAL_SUITE_POINTER : FAILED_SUITE_POINTER;
   if (!failed.suite && !update) return body;
   // The answers corpus's section is the nightly's own reading, not part of the failure report.
   const answers = report.indexOf(`\n${ANSWERS_HEADING}\n`);
   const suiteReport = answers === -1 ? report : report.slice(0, answers);
-  const notes = `${failed.suite ? FAILED_SUITE_WARNING : ""}${update}${body}`;
+  const notes = `${failed.suite ? suiteWarning : ""}${update}${body}`;
   // The short update line goes first, so a long suite report is what gets cut.
   const full = [failed.updateRunUrl === undefined ? "" : updateReport(failed.updateRunUrl), failed.suite ? suiteReport : ""]
     .filter(Boolean).join("\n");
@@ -332,7 +348,7 @@ export function stagePreviewNotes(
   if (full.length <= budget) return `${notes}\n${full}`;
   const cut = full.lastIndexOf("\n", budget - TRUNCATED_NOTES.length);
   if (cut > 0) return `${notes}\n${full.slice(0, cut)}${TRUNCATED_NOTES}`;
-  const pointed = `${failed.suite ? FAILED_SUITE_POINTER : ""}${update}${body}`;
+  const pointed = `${failed.suite ? suitePointer : ""}${update}${body}`;
   return pointed.length <= limit ? pointed : body;
 }
 
@@ -358,6 +374,7 @@ if (import.meta.main && process.argv[2] === "--stage-notes") {
   const server = process.env.GITHUB_SERVER_URL ?? "https://github.com";
   plan.notes.body = stagePreviewNotes(plan.notes.body, fs.readFileSync(reportPath, "utf8"), RELEASE_BODY_LIMIT, {
     suite: process.env.FULL_SUITE_RESULT !== "success",
+    partial: process.env.FULL_SUITE_RESULT === "partial",
     ...(update && update !== "success"
       ? { updateRunUrl: `${server}/${process.env.GITHUB_REPOSITORY ?? ""}/actions/runs/${process.env.GITHUB_RUN_ID ?? ""}` }
       : {}),
@@ -370,7 +387,7 @@ if (import.meta.main && process.argv[2] === "--stage-notes") {
     process.exit(1);
   }
   const result = readJson(join(evidenceDir, "full-suite-result", "full-suite-result.json")) as
-    { legs?: Record<string, string>; omittedLegs?: unknown } | undefined;
+    { legs?: Record<string, string>; omittedLegs?: unknown; disabledLegs?: unknown } | undefined;
   const pages = readJson(jobsPath);
   const server = process.env.GITHUB_SERVER_URL ?? "https://github.com";
   const runId = process.env.FULL_SUITE_RUN_ID || process.env.GITHUB_RUN_ID || "";
@@ -381,6 +398,7 @@ if (import.meta.main && process.argv[2] === "--stage-notes") {
     runId,
     legs: result?.legs,
     omittedLegs: Array.isArray(result?.omittedLegs) ? result.omittedLegs.filter((job) => typeof job === "string") : [],
+    disabledLegs: Array.isArray(result?.disabledLegs) ? result.disabledLegs.filter((job) => typeof job === "string") : [],
     runs: collectFailures(evidenceDir),
     jobs: pages === undefined ? undefined : failedJobs(pages),
     answers: collectAnswers(evidenceDir),

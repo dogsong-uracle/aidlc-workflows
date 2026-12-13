@@ -340,7 +340,7 @@ requires no excluded families and remains false with the documented exclusions.
 Missing, failed, cancelled or skipped required jobs fail readiness.
 `full-suite-result` retains the exact SHA and run/leg outcomes for 90 days.
 Preview readiness and the stable gate require `purpose: "release"`, `verificationFamily: "all"`,
-`coveragePolicy: "required-hosted-live-shards-v3"`, `passed: true`,
+`coveragePolicy: "required-hosted-live-shards-v4"`, `passed: true`,
 `disabledLegs: []`, and exactly `deterministic` and `production_guards` in
 `omittedLegs`. Those two jobs must be skipped; every other declared job must succeed.
 A preview that is not ready still builds and publishes. Its notes end with a

@@ -97,8 +97,9 @@ jobs:
       contents: read
       actions: write
     outputs:
-      result: ${{ steps.suite.outputs.result }}
+      conclusion: ${{ steps.suite.outputs.conclusion }}
       run_id: ${{ steps.suite.outputs.run_id }}
+      run_attempt: ${{ steps.suite.outputs.run_attempt }}
     steps:
       # A separate run preserves Full Suite's failure without failing the preview.
       - name: Run and report Full Suite
@@ -108,7 +109,7 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.sha }}
         run: |
           set -euo pipefail
-          echo 'result=failure' >>"$GITHUB_OUTPUT"
+          echo 'conclusion=failure' >>"$GITHUB_OUTPUT"
           run_id="$(gh api --method POST \
             -H 'X-GitHub-Api-Version: 2026-03-10' \
             "repos/$GITHUB_REPOSITORY/actions/workflows/full-suite.yml/dispatches" \
@@ -116,11 +117,14 @@ jobs:
           [[ "$run_id" =~ ^[1-9][0-9]*$ ]]
           echo "run_id=$run_id" >>"$GITHUB_OUTPUT"
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 60 --exit-status || true
-          result="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion --jq '.conclusion')"
-          if [ "$result" = success ]; then
-            echo 'result=success' >>"$GITHUB_OUTPUT"
-          else
-            echo "::warning::Full Suite run $run_id concluded $result; preview publication remains allowed"
+          run_info="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion,runAttempt)"
+          conclusion="$(jq -r .conclusion <<<"$run_info")"
+          attempt="$(jq -r .runAttempt <<<"$run_info")"
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
+          echo "run_attempt=$attempt" >>"$GITHUB_OUTPUT"
+          echo "conclusion=$conclusion" >>"$GITHUB_OUTPUT"
+          if [ "$conclusion" != success ]; then
+            echo "::warning::Full Suite run $run_id concluded $conclusion; preview publication remains allowed"
           fi
 
   # A failing Full Suite does not block the build. This job reports it; the
@@ -130,18 +134,12 @@ jobs:
     if: ${{ !cancelled() && needs.validate.result == 'success' }}
     needs: [validate, full_suite]
     runs-on: ubuntu-latest
+    outputs:
+      full_suite_result: ${{ steps.classify-full-suite.outputs.result }}
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Require a finished Full Suite
-        env:
-          FULL_SUITE_RESULT: ${{ needs.full_suite.outputs.result || 'failure' }}
-        run: |
-          case "$FULL_SUITE_RESULT" in
-            success | failure) ;;
-            *) echo "::error::Full Suite did not finish: $FULL_SUITE_RESULT"; exit 1 ;;
-          esac
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.validate.outputs.sha }}
@@ -158,6 +156,28 @@ jobs:
           path: ${{ runner.temp }}/full-suite-evidence
           github-token: ${{ github.token }}
           run-id: ${{ needs.full_suite.outputs.run_id }}
+      - name: Classify Full Suite evidence
+        id: classify-full-suite
+        env:
+          CHILD_CONCLUSION: ${{ needs.full_suite.outputs.conclusion || 'failure' }}
+          CHILD_RUN_ID: ${{ needs.full_suite.outputs.run_id }}
+          CHILD_RUN_ATTEMPT: ${{ needs.full_suite.outputs.run_attempt }}
+          SOURCE_SHA: ${{ needs.validate.outputs.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          outcome=failure
+          if [ "$CHILD_CONCLUSION" = success ] && [ -n "$CHILD_RUN_ID" ] && [ -n "$CHILD_RUN_ATTEMPT" ]; then
+            evidence="$RUNNER_TEMP/full-suite-evidence/full-suite-result/full-suite-result.json"
+            outcome="$(bun scripts/ci-full-suite-result.ts --classify-artifact \
+              "$evidence" "$SOURCE_SHA" "$CHILD_RUN_ID" "$CHILD_RUN_ATTEMPT" "$REPOSITORY")"
+          fi
+          printf 'result=%s\n' "$outcome" >> "$GITHUB_OUTPUT"
+          if [ "$outcome" = partial ]; then
+            echo "::warning::Full Suite run $CHILD_RUN_ID completed with explicitly omitted AWS coverage; its evidence remains failed."
+          elif [ "$outcome" = failure ]; then
+            echo "::warning::Full Suite evidence is missing or failed its recorded coverage checks."
+          fi
       - name: List Full Suite jobs
         if: ${{ needs.full_suite.outputs.run_id != '' }}
         env:
@@ -171,7 +191,7 @@ jobs:
           }
       - name: Report Full Suite results
         env:
-          FULL_SUITE_RESULT: ${{ needs.full_suite.outputs.result || 'failure' }}
+          FULL_SUITE_RESULT: ${{ steps.classify-full-suite.outputs.result || 'failure' }}
           FULL_SUITE_RUN_ID: ${{ needs.full_suite.outputs.run_id }}
           SOURCE_SHA: ${{ needs.validate.outputs.sha }}
         run: |
@@ -803,7 +823,7 @@ jobs:
       # release limit.
       - name: Stage preview notes
         env:
-          FULL_SUITE_RESULT: ${{ needs.full_suite.outputs.result || 'failure' }}
+          FULL_SUITE_RESULT: ${{ needs.test.outputs.full_suite_result || 'failure' }}
           PREVIEW_PLAN: ${{ needs.validate.outputs.preview_plan }}
           UPDATE_RESULT: ${{ needs.update-from-previous.result }}
         run: |

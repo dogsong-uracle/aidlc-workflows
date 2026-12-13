@@ -19,6 +19,8 @@ import {
   collectFailures,
   FAILED_SUITE_POINTER,
   FAILED_SUITE_WARNING,
+  PARTIAL_SUITE_POINTER,
+  PARTIAL_SUITE_WARNING,
   FAILED_UPDATE_WARNING,
   failedJobs,
   jobGroup,
@@ -222,6 +224,20 @@ describe("t-ci-preview-test-report", () => {
     }
   });
 
+  test("a partial suite reports skipped AWS coverage and never claims a pass", () => {
+    const text = renderReport({
+      fullSuiteResult: "partial", sourceSha: SHA, runUrl: RUN_URL, runId: "42",
+      legs: { live_credentials: "success", live_linux: "success", live_macos: "success", live_windows: "skipped" },
+      omittedLegs: ["deterministic", "production_guards"],
+      disabledLegs: ["live_windows:claude-sdk:1/2"], runs: [], jobs: [],
+    });
+    expect(text).toContain("Full Suite **partial**");
+    expect(text).toContain("AWS-backed coverage was skipped");
+    expect(text).toContain("`live_windows:claude-sdk:1/2`");
+    expect(text).not.toContain("Full Suite **passed**");
+  });
+
+
   test("a passing suite reports one line and a failing one names the evidence", () => {
     expect(report([], { fullSuiteResult: "success" })).toBe(
       `## Nightly test report\n\nFull Suite **passed** for \`0123456789ab\` in [run 42](${RUN_URL}).\n`,
@@ -297,6 +313,19 @@ describe("t-ci-preview-test-report", () => {
     answersAt(evidence, "full-suite-live-claude-sdk-1-Linux", 4, { ...ANSWERS, items: "23", stamp: "2026-10-15T23-30-00-000Z" }, "2026-10-15T23-30-00-000Z");
     answersAt(evidence, "full-suite-deterministic-unit-7-Linux", 1, { ...ANSWERS, stamp: "2026-10-16T00-00-00-000Z" }, "2026-10-16T00-00-00-000Z");
     expect(collectAnswers(evidence)).toEqual([ANSWERS]);
+  });
+
+  test("partial fork suites report skipped AWS coverage and never claim a pass", () => {
+    const text = report([], {
+      fullSuiteResult: "success",
+      legs: { plan: "success", live_linux: "skipped", live_macos: "skipped" },
+      disabledLegs: ["live_linux:claude-sdk:1/2", "live_macos:codex:1/1"],
+    });
+    expect(text).toContain("Full Suite **failed**");
+    expect(text).toContain("AWS-backed coverage was skipped because the fork has no configured role:");
+    expect(text).toContain("`live_linux:claude-sdk:1/2`");
+    expect(text).toContain("Failed legs: `live_linux` (skipped), `live_macos` (skipped).");
+    expect(text).not.toContain("Full Suite **passed**");
   });
 
   test("a leg the suite skips by design is not listed as failed; a required leg that skipped is", () => {
@@ -392,6 +421,17 @@ describe("t-ci-preview-test-report", () => {
       .toBe(`${FAILED_SUITE_POINTER}${FAILED_UPDATE_WARNING}${pointed}`);
   });
 
+  test("partial suite notes use a partial-coverage warning and preserve the report", () => {
+    const body = "- change\n\nSource commit: owner/repo@a\n";
+    const report = "## Nightly test report\n\nFull Suite **partial**; AWS-backed coverage did not run.\n";
+    const staged = stagePreviewNotes(body, report, RELEASE_BODY_LIMIT, { suite: true, partial: true });
+    expect(staged).toBe(`${PARTIAL_SUITE_WARNING}${body}\n${report}`);
+    expect(staged).not.toContain(FAILED_SUITE_WARNING);
+    const pointed = "x".repeat(RELEASE_BODY_LIMIT - PARTIAL_SUITE_POINTER.length);
+    expect(stagePreviewNotes(pointed, report, RELEASE_BODY_LIMIT, { suite: true, partial: true }))
+      .toBe(`${PARTIAL_SUITE_POINTER}${pointed}`);
+  });
+
   test("the command stages a failing preview's notes in the plan file", () => {
     const root = fixture();
     const plan: PreviewPlan = {
@@ -419,7 +459,7 @@ describe("t-ci-preview-test-report", () => {
     const evidence = join(root, "evidence");
     // The result file names the legs its purpose omits; the report reads them from it.
     put(evidence, "full-suite-result/full-suite-result.json", JSON.stringify({
-      legs: { deterministic: "failure", production_guards: "skipped" }, omittedLegs: ["production_guards"],
+      legs: { deterministic: "failure", production_guards: "skipped" }, omittedLegs: ["production_guards"], disabledLegs: [],
     }));
     put(evidence, "full-suite-deterministic-unit-7-Windows/tests/logs/2026-09-24T21-52-16Z-p7036/failures.txt", OUTER);
     answersAt(evidence, "full-suite-live-claude-sdk-1-Linux", 1, ANSWERS);
@@ -440,6 +480,7 @@ describe("t-ci-preview-test-report", () => {
     expect(fs.readFileSync(output, "utf8")).toBe(report([parseFailures("deterministic-unit-7-Windows", OUTER)], {
       legs: { deterministic: "failure", production_guards: "skipped" },
       omittedLegs: ["production_guards"],
+      disabledLegs: [],
       jobs: [{ name: "result", url: "https://x/1" }],
       answers: [ANSWERS],
     }));

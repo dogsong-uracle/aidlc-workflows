@@ -468,20 +468,13 @@ describe("t332 preview publication pipeline", () => {
     expect(jobs["native-smoke"].if).toBe(`\${{ !cancelled() && needs.validate.result == 'success' && needs.gate.result == 'success' && needs.validate.outputs.skip != 'true' }}`);
     expect(jobs.test.if).toBe(`\${{ !cancelled() && needs.validate.result == 'success' }}`);
     const step = (job: string, name: string): string => jobs[job].steps!.find((entry) => entry.name === name)!.run!;
-    const testScript = step("test", "Require a finished Full Suite");
     const publicationScript = step("release-result", "Require publication or an intentional preview skip");
     expect(jobs["release-result"].steps?.some(entry => entry.name === "Require a passing Full Suite")).toBe(false);
-    for (const fullSuite of ["success", "failure", "cancelled", "skipped"]) {
-      // Only a suite that never finished blocks the report and publication.
-      const tests = await runWorkflowStep(testScript, REPO_ROOT, { FULL_SUITE_RESULT: fullSuite });
-      expect(tests.status).toBe(["success", "failure"].includes(fullSuite) ? 0 : 1);
-      for (const [skip, release] of [["true", "skipped"], ["false", "success"]]) {
-        const publication = await runWorkflowStep(publicationScript, REPO_ROOT, {
-          VALIDATE_RESULT: "success", TEST_RESULT: tests.status === 0 ? "success" : "failure",
-          RELEASE_SKIP: skip, RELEASE_RESULT: release,
-        });
-        expect(publication.status, publication.stdout + publication.stderr).toBe(tests.status);
-      }
+    for (const [skip, release] of [["true", "skipped"], ["false", "success"]]) {
+      const publication = await runWorkflowStep(publicationScript, REPO_ROOT, {
+        VALIDATE_RESULT: "success", TEST_RESULT: "success", RELEASE_SKIP: skip, RELEASE_RESULT: release,
+      });
+      expect(publication.status, publication.stdout + publication.stderr).toBe(0);
     }
     for (const release of ["success", "skipped", "failure"]) {
       const result = await runWorkflowStep(publicationScript, REPO_ROOT, {
@@ -495,6 +488,7 @@ describe("t332 preview publication pipeline", () => {
     mkdirSync(join(temp, "preview-test-report"));
     const reportPath = join(temp, "preview-test-report", "preview-test-report.md");
     const warning = "> **Warning:** Full Suite failed for this source. A Full Suite failure report ends these notes.\n\n";
+    const partialWarning = "> **Warning:** Full Suite coverage is partial for this source. The report identifies the coverage that did not run.\n\n";
     const stageNotes = async (fullSuite: string, body: string, report: string, update = "success"): Promise<string> => {
       writeFileSync(reportPath, report);
       const plan: PreviewPlan = {
@@ -517,6 +511,7 @@ describe("t332 preview publication pipeline", () => {
     // t-ci-preview-test-report covers the near-limit budget; a plan that size
     // cannot pass through one Windows environment variable.
     expect(await stageNotes("failure", body, small)).toBe(`${warning}${body}\n${small}`);
+    expect(await stageNotes("partial", body, small)).toBe(`${partialWarning}${body}\n${small}`);
     // A failed update from the last release warns and reports, but publishes.
     const updateWarning = "> **Warning:** Updating from the last release to this preview failed in its checks. " +
       "Stay on your release or wait for the next preview.\n\n";
@@ -525,6 +520,8 @@ describe("t332 preview publication pipeline", () => {
     expect(await stageNotes("success", body, small, "failure")).toBe(`${updateWarning}${body}\n${updateLine}`);
     expect(await stageNotes("failure", body, small, "failure"))
       .toBe(`${warning}${updateWarning}${body}\n${updateLine}\n${small}`);
+    expect(await stageNotes("partial", body, small, "failure"))
+      .toBe(`${partialWarning}${updateWarning}${body}\n${updateLine}\n${small}`);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("preview builds start while Full Suite runs; publication waits for its report", () => {
@@ -573,7 +570,7 @@ describe("t332 preview publication pipeline", () => {
     }
   });
 
-  test("preview tracks the exact dispatched run and tolerates its failure without changing Full Suite", async () => {
+  test("preview tracks the exact dispatched run and records its conclusion without classifying evidence", async () => {
     const workflow = Bun.YAML.parse(readFileSync(PREVIEW_RELEASE_WORKFLOW, "utf8")) as {
       jobs: Record<string, { "continue-on-error"?: boolean; steps: Array<{ run?: string }> }>;
     };
@@ -589,7 +586,7 @@ describe("t332 preview publication pipeline", () => {
       'case "$1 $2" in',
       '  "api --method") if [ "$SUITE_CONCLUSION" = dispatch-error ]; then exit 1; fi; echo 12345 ;;',
       '  "run watch") test "$SUITE_CONCLUSION" = success ;;',
-      '  "run view") echo "$SUITE_CONCLUSION" ;;',
+      '  "run view") printf \'{"conclusion":"%s","runAttempt":2}\\n\' "$SUITE_CONCLUSION" ;;',
       '  *) exit 2 ;;', "esac",
     ].join("\n"));
     chmodSync(shim, 0o755);
@@ -603,13 +600,14 @@ describe("t332 preview publication pipeline", () => {
       });
       expect(result.status, result.stdout + result.stderr).toBe(conclusion === "dispatch-error" ? 1 : 0);
       const outputs = readFileSync(output, "utf8");
-      expect(outputs).toStartWith("result=failure\n");
-      expect(outputs.includes("result=success")).toBe(conclusion === "success");
+      expect(outputs).toStartWith("conclusion=failure\n");
+      expect(outputs.includes(`conclusion=${conclusion}`)).toBe(conclusion !== "dispatch-error");
       const commands = readFileSync(calls, "utf8");
       expect(commands).toContain(`-f ref=main -f inputs[ref]=${SOURCE_A}`);
       expect(commands).not.toContain("run list");
       if (conclusion !== "dispatch-error") {
         expect(outputs).toContain("run_id=12345");
+        expect(outputs).toContain("run_attempt=2");
         expect(commands).toContain("run watch 12345");
         expect(commands).toContain("run view 12345");
       }
@@ -1451,13 +1449,9 @@ describe("t332 preview publication pipeline", () => {
     )
       .toLowerCase()
       .replace(/\s+/g, " ");
-    expect(normalizedTestingGuide).toContain(
-      "failed tests fail an ordinary full suite run",
-    );
-    expect(normalizedTestingGuide).toContain(
-      "they do not block preview publication",
-    );
-    expect(normalizedTestingGuide).toContain("stable promotion preserves those results and warnings");
+    expect(normalizedTestingGuide).toContain("ordinary release failures remain failed");
+    expect(normalizedTestingGuide).toContain("do not block preview publication");
+    expect(normalizedTestingGuide).toContain("partial coverage is reported as incomplete");
     const normalizedContributing = readFileSync(join(REPO_ROOT, "docs/reference/11-contributing.md"), "utf8")
       .toLowerCase()
       .replace(/\s+/g, " ");
@@ -1496,7 +1490,17 @@ describe("t332 preview publication pipeline", () => {
     expect(preview.jobs.full_suite.steps?.[0].env?.SOURCE_SHA).toBe(`\${{ needs.validate.outputs.sha }}`);
     expect(preview.jobs.full_suite.if).toBeUndefined();
     expect(preview.jobs.test.needs).toEqual(["validate", "full_suite"]);
-    expect(preview.jobs.test.steps?.[0].env?.FULL_SUITE_RESULT).toBe(`\${{ needs.full_suite.outputs.result || 'failure' }}`);
+    expect(preview.jobs.full_suite.outputs?.conclusion).toBe(`\${{ steps.suite.outputs.conclusion }}`);
+    expect(preview.jobs.full_suite.outputs?.run_id).toBe(`\${{ steps.suite.outputs.run_id }}`);
+    expect(preview.jobs.full_suite.outputs?.run_attempt).toBe(`\${{ steps.suite.outputs.run_attempt }}`);
+    expect(preview.jobs.test.outputs?.full_suite_result).toBe(`\${{ steps.classify-full-suite.outputs.result }}`);
+    const classify = preview.jobs.test.steps?.find((step) => step.name === "Classify Full Suite evidence");
+    expect(classify?.env?.CHILD_CONCLUSION).toBe(`\${{ needs.full_suite.outputs.conclusion || 'failure' }}`);
+    expect(classify?.run).toContain("--classify-artifact");
+    expect(classify?.run).toContain("CHILD_RUN_ATTEMPT");
+    expect(classify?.run).toContain("if [ \"$CHILD_CONCLUSION\" = success");
+    expect(classify?.run).not.toContain("exit 1");
+    expect(preview.jobs.test.steps?.[0].name).toBeUndefined();
     expect(preview.jobs.test.if).not.toContain("needs.validate.outputs.skip");
     // The report lists this run's jobs, so only the report job reads Actions.
     expect(preview.jobs.test.permissions).toEqual({ actions: "read", contents: "read" });
@@ -1506,7 +1510,7 @@ describe("t332 preview publication pipeline", () => {
     expect(testStep("List Full Suite jobs")?.env?.FULL_SUITE_RUN_ID).toBe(`\${{ needs.full_suite.outputs.run_id }}`);
     expect(testStep("Report Full Suite results")?.env?.FULL_SUITE_RUN_ID).toBe(`\${{ needs.full_suite.outputs.run_id }}`);
     expect(preview.jobs.release.steps?.find(step => step.name === "Stage preview notes")?.env?.FULL_SUITE_RESULT)
-      .toBe(`\${{ needs.full_suite.outputs.result || 'failure' }}`);
+      .toBe(`\${{ needs.test.outputs.full_suite_result || 'failure' }}`);
     expect(testStep("Report Full Suite results")?.run).toContain("bun scripts/ci-preview-test-report.ts");
     expect(testStep("Report Full Suite results")?.run).toContain(`>>"$GITHUB_STEP_SUMMARY"`);
     expect(preview.jobs.test.steps?.some((step) => step.with?.name === "preview-test-report")).toBe(true);
